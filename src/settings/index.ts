@@ -461,7 +461,36 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		this.definitionTargets.clear()
 		this.renderTabBar()
-		const definitions: SettingDefinitionItem[] = []
+		// Host reconciles group siblings; keep tab navigation in its own stable
+		// group so toggling modules never tears down or reorders the tab bar.
+		const definitions: SettingDefinitionItem[] = [
+			{
+				type: 'group',
+				cls: 'ns-settings-nav',
+				items: [
+					{
+						name: '',
+						searchable: false,
+						aliases: [],
+						render: (setting, group) => {
+							if (requireApiVersion('1.13.0')) {
+								const groupEl =
+									group.listEl.closest<HTMLElement>('.ns-settings-nav')
+								if (groupEl) {
+									group.listEl.hide()
+									if (groupEl.firstElementChild !== this.tabBarEl) {
+										groupEl.prepend(this.tabBarEl)
+									}
+									this.renderTabBar()
+								}
+							}
+							setting.settingEl.empty()
+							setting.settingEl.removeClass('setting-item')
+						},
+					},
+				],
+			},
+		]
 		for (const tab of SETTINGS_TABS) {
 			const visibleSections = this.visibleSections(tab.key)
 			for (const section of visibleSections) {
@@ -486,7 +515,6 @@ export class NutstoreSettingTab extends PluginSettingTab {
 							)
 							if (groupEl) {
 								target.groupEl = groupEl
-								this.mountTabBar(group.listEl)
 								this.setSectionVisibility(groupEl, tab.key === this.activeTab)
 							}
 						}
@@ -520,16 +548,6 @@ export class NutstoreSettingTab extends PluginSettingTab {
 		return definitions
 	}
 
-	private mountTabBar(anchorEl: HTMLElement) {
-		if (requireApiVersion('1.13.0')) {
-			if (!this.tabBarEl.isConnected) {
-				// The host reconciles group siblings; keep navigation inside a group.
-				anchorEl.before(this.tabBarEl)
-				this.renderTabBar()
-			}
-		}
-	}
-
 	// Obsidian 1.13 calls this host hook before scrolling to a search result,
 	// including on touch devices where no focus event follows. It is not yet
 	// declared in the public typings; keep the integration confined here.
@@ -553,13 +571,7 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	}
 
 	private setSectionVisibility(groupEl: HTMLElement, visible: boolean) {
-		const containsNavigation = groupEl.contains(this.tabBarEl)
-		toggleClassTokens(groupEl, ':uno: hidden', !visible && !containsNavigation)
-		if (!containsNavigation) return
-		for (const child of Array.from(groupEl.children)) {
-			if (child !== this.tabBarEl)
-				toggleClassTokens(child, ':uno: hidden', !visible)
-		}
+		toggleClassTokens(groupEl, ':uno: hidden', !visible)
 	}
 
 	display() {

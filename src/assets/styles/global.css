@@ -1461,6 +1461,15 @@
 	color: var(--text-error);
 }
 
+.setting-group.ns-settings-nav {
+	margin-top: 0;
+	margin-bottom: 0;
+}
+
+.setting-group.ns-settings-nav > .setting-items {
+	display: none;
+}
+
 /* Tabs supply the first section's gap. Native group spacing also matches
    hidden preceding groups and would otherwise shift AI and troubleshooting. */
 .setting-group.ns-settings-section.ns-settings-first-section {
