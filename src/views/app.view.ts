@@ -10,6 +10,7 @@ import type NutstorePlugin from '~/index'
 import { AppRuntime } from '~/ai/apps/runtime'
 import type { LoadedApp } from '~/ai/apps/workspaces'
 import { appError } from '~/ai/apps/error'
+import AppPermissionsModal from '~/components/AppPermissionsModal'
 import i18n from '~/i18n'
 import logger from '~/utils/logger'
 
@@ -105,6 +106,19 @@ export default class AppView extends ItemView {
 		action(i18n.t('apps.modify'), 'pencil', async () => {
 			await this.plugin.ai.editApp(this.appId!)
 		})
+		action(i18n.t('apps.permissions'), 'shield', async () => {
+			const current = await this.plugin.ai.apps.read(this.appId!)
+			if (this.closed) return
+			const modal = this.plugin.ai.lifecycle.scope.ownModal(
+				new AppPermissionsModal(
+					this.plugin.app,
+					this.plugin.ai.apps,
+					this.appId!,
+					current.manifest.title,
+				),
+			)
+			modal.open()
+		})
 		this.pinButton = action(i18n.t('apps.pin'), 'pin', async () => {
 			const current = await this.plugin.ai.apps.read(this.appId!)
 			await this.plugin.ai.apps.setPinned(this.appId!, !current.state.pinned)
@@ -182,9 +196,14 @@ export default class AppView extends ItemView {
 			])
 			this.updateTitle(validated.manifest.title)
 			this.clearRuntime()
-			const host = this.plugin.ai.workspaces.createRuntimeHost(appId, () => {
-				if (!current()) throw new Error('This App version is no longer active')
-			})
+			const host = this.plugin.ai.workspaces.createRuntimeHost(
+				appId,
+				() => {
+					if (!current())
+						throw new Error('This App version is no longer active')
+				},
+				validated.manifest.title,
+			)
 			const current = () => !this.closed && this.runtime === runtime
 			const runtime: AppRuntime = new AppRuntime(
 				this.output,

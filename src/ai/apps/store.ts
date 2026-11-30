@@ -1,6 +1,11 @@
+import { uniq } from 'es-toolkit'
 import * as z from 'zod/mini'
 import type { App } from 'obsidian'
 import { dirname } from 'path-browserify'
+import {
+	PERMISSION_OPERATION_SIGNATURES,
+	type PermissionOperationSignature,
+} from '~/ai/tools/file-operation'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
 import {
 	onLocalPathChanged,
@@ -12,6 +17,7 @@ import {
 	APP_DATA_FILE,
 	APP_LOG_FILE,
 	APP_MANIFEST_FILE,
+	APP_PERMISSIONS_FILE,
 	APP_ROOT_DIR,
 	APP_STATE_FILE,
 	appDirectoryPath,
@@ -38,6 +44,12 @@ export const appStateSchema = z.object({
 	updatedAt: z.number(),
 })
 export type AppState = z.infer<typeof appStateSchema>
+export const appPermissionsSchema = z.object({
+	schemaVersion: z.literal(1),
+	autoApprovedOperations: z.array(z.enum(PERMISSION_OPERATION_SIGNATURES)),
+	updatedAt: z.number(),
+})
+export type AppPermissions = z.infer<typeof appPermissionsSchema>
 export interface SavedApp {
 	id: string
 	manifest: AppManifest
@@ -81,7 +93,12 @@ export class AppStore {
 				const relative = normalized.slice(`${APP_ROOT_DIR}/${appId}/`.length)
 				// Only the App-root host files are silent; a nested source file
 				// that happens to share a host file name still reloads.
-				if (relative === APP_DATA_FILE || relative === APP_LOG_FILE) return
+				if (
+					relative === APP_DATA_FILE ||
+					relative === APP_LOG_FILE ||
+					relative === APP_PERMISSIONS_FILE
+				)
+					return
 				this.notify(appId)
 			})
 		}
@@ -207,6 +224,82 @@ export class AppStore {
 				pinned,
 				updatedAt: Date.now(),
 			})
+		})
+	}
+
+	async readPermissions(id: string): Promise<AppPermissions> {
+		return this.lifecycle.run(id, () => this.readPermissionsNow(id))
+	}
+
+	private async readPermissionsNow(id: string): Promise<AppPermissions> {
+		if (!(await this.exists(id))) throw new Error(`App no longer exists: ${id}`)
+		const path = this.file(id, APP_PERMISSIONS_FILE)
+		if (!(await this.app.vault.adapter.exists(path))) {
+			return { schemaVersion: 1, autoApprovedOperations: [], updatedAt: 0 }
+		}
+		try {
+			const parsed = appPermissionsSchema.parse(
+				await readJson(this.app.vault, path),
+			)
+			return {
+				...parsed,
+				autoApprovedOperations: uniq(parsed.autoApprovedOperations),
+			}
+		} catch (error) {
+			throw new Error(`Invalid App permissions: ${path}`, { cause: error })
+		}
+	}
+
+	async grantPermission(
+		id: string,
+		operation: PermissionOperationSignature,
+	): Promise<AppPermissions> {
+		return this.lifecycle.run(id, async () => {
+			const current = await this.readPermissionsNow(id)
+			if (current.autoApprovedOperations.includes(operation)) return current
+			const next: AppPermissions = {
+				schemaVersion: 1,
+				autoApprovedOperations: [...current.autoApprovedOperations, operation],
+				updatedAt: Date.now(),
+			}
+			await writeJson(this.app.vault, this.file(id, APP_PERMISSIONS_FILE), next)
+			return next
+		})
+	}
+
+	async revokePermission(
+		id: string,
+		operation: PermissionOperationSignature,
+	): Promise<AppPermissions> {
+		return this.lifecycle.run(id, async () => {
+			const current = await this.readPermissionsNow(id)
+			if (!current.autoApprovedOperations.includes(operation)) return current
+			const next: AppPermissions = {
+				schemaVersion: 1,
+				autoApprovedOperations: current.autoApprovedOperations.filter(
+					(item) => item !== operation,
+				),
+				updatedAt: Date.now(),
+			}
+			await writeJson(this.app.vault, this.file(id, APP_PERMISSIONS_FILE), next)
+			return next
+		})
+	}
+
+	async clearPermissions(id: string): Promise<AppPermissions> {
+		return this.lifecycle.run(id, async () => {
+			if (!(await this.exists(id)))
+				throw new Error(`App no longer exists: ${id}`)
+			const next: AppPermissions = {
+				schemaVersion: 1,
+				autoApprovedOperations: [],
+				updatedAt: Date.now(),
+			}
+			const path = this.file(id, APP_PERMISSIONS_FILE)
+			if (await this.app.vault.adapter.exists(path)) {
+				await writeJson(this.app.vault, path, next)
+			}
+			return next
 		})
 	}
 

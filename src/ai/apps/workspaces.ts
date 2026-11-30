@@ -4,7 +4,10 @@ import type { App } from 'obsidian'
 import type { ChatSession } from '~/ai/chat/domain'
 import type { ModuleScope } from '~/modules/lifecycle'
 import { guardAppIO } from '~/modules/guard-io'
-import type { PermissionGuard } from '~/ai/tools/permission-guard'
+import type {
+	PermissionGuard,
+	PermissionOperationSignature,
+} from '~/ai/tools/permission-guard'
 import { isAbortError, throwIfAborted } from '~/utils/abort'
 import { raceWithAbort } from '~/utils/abortable'
 import {
@@ -202,6 +205,7 @@ export class AppWorkspaces implements AppLifecycle {
 	createRuntimeHost(
 		appId: string,
 		checkRuntime: () => void = () => {},
+		title?: string,
 	): RuntimeHost {
 		const scope = this.scope
 		const apps = this.store
@@ -209,13 +213,27 @@ export class AppWorkspaces implements AppLifecycle {
 			scope.check()
 			checkRuntime()
 		}
+		const autoApproveStore = {
+			has: async (signature: PermissionOperationSignature) => {
+				check()
+				const permissions = await apps.readPermissions(appId)
+				check()
+				return permissions.autoApprovedOperations.includes(signature)
+			},
+			add: async (signature: PermissionOperationSignature) => {
+				check()
+				await apps.grantPermission(appId, signature)
+				check()
+			},
+		}
 		const permissionGuard: PermissionGuard = async (request) => {
 			check()
 			const { createPermissionGuard } =
 				await import('~/ai/tools/permission-guard')
 			check()
-			await createPermissionGuard(this.app, undefined, {
-				sessionTitle: appId,
+			await createPermissionGuard(this.app, autoApproveStore, {
+				sessionTitle: title ?? appId,
+				scope: 'app',
 				signal: scope.signal,
 			})(request)
 			check()

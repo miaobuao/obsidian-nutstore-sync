@@ -7,11 +7,13 @@ export const APP_ENTRY_FILE = 'index.html'
 export const APP_DATA_FILE = 'data.json'
 export const APP_LOG_FILE = 'logs.jsonl'
 export const APP_STATE_FILE = 'state.json'
+export const APP_PERMISSIONS_FILE = 'permissions.json'
 /** Host-owned files: App code reads them, but can never write, rename or delete. */
 export const APP_HOST_FILES = [
 	APP_DATA_FILE,
 	APP_LOG_FILE,
 	APP_STATE_FILE,
+	APP_PERMISSIONS_FILE,
 ] as const
 /** App identity is a stable lowercase reverse-domain name, independent of revisions. */
 export const appIdSchema = z

@@ -56,9 +56,10 @@ or requested a different outcome.
 
 ## Host-owned files
 
-Three files at the App directory root are owned by the host and read-only for
+Four files at the App directory root are owned by the host and read-only for
 the agent: `data.json` (the App's key-value data), `logs.jsonl` (runtime
-diagnostics) and `state.json` (pin flag and timestamps). Writing, renaming or
+diagnostics), `state.json` (pin flag and timestamps), and `permissions.json`
+(persisted user permissions). Writing, renaming or
 deleting them fails, so never write them from bash and never ask the user to
 edit or delete them by hand. Recursively deleting an App root directory uninstalls
 the App and its data, with the normal deletion permission check.

@@ -121,6 +121,21 @@ function fixture() {
 	const apps = {
 		read: vi.fn(async () => structuredClone(loaded)),
 		setPinned: vi.fn(async () => {}),
+		readPermissions: vi.fn(async () => ({
+			schemaVersion: 1 as const,
+			autoApprovedOperations: [] as string[],
+			updatedAt: 0,
+		})),
+		revokePermission: vi.fn(async () => ({
+			schemaVersion: 1 as const,
+			autoApprovedOperations: [] as string[],
+			updatedAt: 0,
+		})),
+		clearPermissions: vi.fn(async () => ({
+			schemaVersion: 1 as const,
+			autoApprovedOperations: [] as string[],
+			updatedAt: 0,
+		})),
 		subscribe: (listener: (appId?: string) => void) => {
 			storeListeners.add(listener)
 			return () => storeListeners.delete(listener)
@@ -128,6 +143,7 @@ function fixture() {
 	}
 	const editApp = vi.fn(async () => {})
 	const appIcon = vi.fn((id: string) => `icon-${id}`)
+	const ownedModals: unknown[] = []
 	const plugin = {
 		app: {
 			workspace: {
@@ -142,7 +158,15 @@ function fixture() {
 			},
 		},
 		ai: {
-			lifecycle: { active: true },
+			lifecycle: {
+				active: true,
+				scope: {
+					ownModal: <T>(modal: T) => {
+						ownedModals.push(modal)
+						return modal
+					},
+				},
+			},
 			appIcon,
 			editApp,
 			apps,
@@ -161,6 +185,7 @@ function fixture() {
 		apps,
 		editApp,
 		appIcon,
+		ownedModals,
 		storeListeners,
 		themeListeners,
 		get loaded() {
@@ -215,6 +240,7 @@ describe('App view sandbox lifetime', () => {
 		expect(f.workspaces.createRuntimeHost).toHaveBeenCalledWith(
 			'neutral-app',
 			expect.any(Function),
+			'清单 Checklist 中文 🌿',
 		)
 		expect(f.view.getDisplayText()).toBe('清单 Checklist 中文 🌿')
 		expect(f.header.querySelector('.view-header-title')?.textContent).toBe(
@@ -225,10 +251,13 @@ describe('App view sandbox lifetime', () => {
 			f.header.querySelector(`[aria-label="${i18n.t('apps.modify')}"]`),
 		).not.toBeNull()
 		expect(
+			f.header.querySelector(`[aria-label="${i18n.t('apps.permissions')}"]`),
+		).not.toBeNull()
+		expect(
 			f.header.querySelector(`[aria-label="${i18n.t('apps.pin')}"]`),
 		).not.toBeNull()
 		// Only the current model's actions are exposed; no revision affordances remain.
-		expect(f.header.querySelectorAll('[aria-label]')).toHaveLength(2)
+		expect(f.header.querySelectorAll('[aria-label]')).toHaveLength(3)
 	})
 
 	it('renders the authoring placeholder instead of booting an empty App', async () => {
@@ -450,13 +479,23 @@ describe('App view sandbox lifetime', () => {
 			`[aria-label="${i18n.t('apps.unpin')}"]`,
 		)!
 		expect(unpin.getAttribute('aria-pressed')).toBe('true')
-		expect(f.header.querySelectorAll('[aria-label]')).toHaveLength(2)
+		expect(f.header.querySelectorAll('[aria-label]')).toHaveLength(3)
 		await f.header
 			.querySelector<HTMLElement>(`[aria-label="${i18n.t('apps.modify')}"]`)!
 			.click()
 		await flushUntil(() =>
 			expect(f.editApp).toHaveBeenCalledWith('neutral-app'),
 		)
+
+		await f.header
+			.querySelector<HTMLElement>(
+				`[aria-label="${i18n.t('apps.permissions')}"]`,
+			)!
+			.click()
+		await flushUntil(() => {
+			expect(f.ownedModals).toHaveLength(1)
+			expect(f.apps.readPermissions).toHaveBeenCalledWith('neutral-app')
+		})
 
 		const failure = new Error('保存失败 Save failed 🌿')
 		f.apps.setPinned.mockRejectedValueOnce(failure)

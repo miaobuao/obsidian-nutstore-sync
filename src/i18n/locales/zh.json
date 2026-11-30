@@ -694,6 +694,12 @@
 		"message": "AI 正在请求执行以下文件操作：",
 		"purpose": "用途",
 		"sessionScopeHint": "“自动同意该操作”仅在当前会话生效，重启 Obsidian 后将恢复询问。",
+		"app": {
+			"title": "App 权限请求",
+			"label": "App「{{title}}」正在请求权限",
+			"message": "该 App 正在请求执行以下文件操作：",
+			"scopeHint": "“自动同意该操作”将对该 App 持续生效，可在 App 权限管理中撤销。"
+		},
 		"allowOnce": "同意",
 		"alwaysAllow": "自动同意该操作",
 		"deny": "拒绝",
@@ -1250,6 +1256,10 @@
 	"apps": {
 		"openApp": "打开 App",
 		"modify": "继续修改",
+		"permissions": "权限",
+		"noAutoApprovedPermissions": "暂无已自动同意的权限",
+		"revokePermission": "撤销",
+		"clearPermissions": "全部撤销",
 		"pin": "固定到 ribbon",
 		"unpin": "取消 ribbon 固定",
 		"createApp": "创建 App",

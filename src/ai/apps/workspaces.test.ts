@@ -9,6 +9,7 @@ import {
 	APP_ENTRY_FILE,
 	APP_LOG_FILE,
 	APP_MANIFEST_FILE,
+	APP_PERMISSIONS_FILE,
 	APP_STATE_FILE,
 	appDirectoryPath,
 } from './paths'
@@ -29,6 +30,9 @@ const logWrite = vi.hoisted(() => ({
 }))
 const errorSpy = vi.spyOn(logger, 'error')
 const permissionGuard = vi.hoisted(() => vi.fn(async () => {}))
+const createPermissionGuardMock = vi.hoisted(() =>
+	vi.fn((..._args: unknown[]) => permissionGuard),
+)
 const runtimeControl = vi.hoisted(() => ({
 	fail: false,
 	gate: undefined as Promise<void> | undefined,
@@ -45,12 +49,13 @@ const runtimeControl = vi.hoisted(() => ({
 
 vi.mock('~/utils/mkdirs-vault', () => ({ mkdirsVault: async () => {} }))
 vi.mock('~/ai/tools/permission-guard', () => ({
-	createPermissionGuard: () => permissionGuard,
+	createPermissionGuard: createPermissionGuardMock,
 }))
 vi.mock('~/ai/skills/builtin', () => ({
 	createBuiltinSkillsFs: async () => ({}),
 }))
 vi.mock('~/utils/local-vault-io', () => ({
+	isAdapterPath: () => true,
 	existsLocalPath: async (_vault: unknown, path: string) =>
 		disk.has(path) ||
 		binary.has(path) ||
@@ -63,6 +68,15 @@ vi.mock('~/utils/local-vault-io', () => ({
 	readLocalBinary: async (_vault: unknown, path: string) => {
 		if (!binary.has(path)) throw new Error(`Missing file: ${path}`)
 		return binary.get(path)!
+	},
+	writeLocalBinary: async (
+		_vault: unknown,
+		path: string,
+		content: ArrayBuffer,
+	) => {
+		binary.set(path, content)
+		disk.set(path, new TextDecoder().decode(content))
+		for (const listener of pathListeners) listener(path)
 	},
 	writeLocalTextAtomic: async (
 		_vault: unknown,
@@ -268,6 +282,7 @@ beforeEach(() => {
 	logWrite.started = undefined
 	errorSpy.mockClear()
 	permissionGuard.mockClear()
+	createPermissionGuardMock.mockClear()
 	runtimeControl.fail = false
 	runtimeControl.gate = undefined
 	runtimeControl.starts = 0
@@ -854,5 +869,62 @@ describe('App workspaces over real App files', () => {
 		await service.remove(created.id)
 		expect(disk.has(sourcePath(created.id, APP_MANIFEST_FILE))).toBe(false)
 		await expect(service.store.read(created.id)).rejects.toThrow()
+	})
+
+	it('wires createRuntimeHost permission guard to persistent permissions.json across hosts', async () => {
+		const { service } = fixture()
+		const created = await service.create(
+			'org.example.writer',
+			'中性编辑器 Neutral writer 🌿',
+		)
+		const firstHost = service.createRuntimeHost(
+			created.id,
+			() => {},
+			created.manifest.title,
+		)
+
+		await firstHost.fs!('writeFile', ['笔记/记录🌿.md', '第一版 First'])
+
+		expect(createPermissionGuardMock).toHaveBeenCalledTimes(1)
+		const [, store, context] = createPermissionGuardMock.mock.calls[0] as [
+			unknown,
+			{
+				has: (signature: string) => Promise<boolean>
+				add: (signature: string) => Promise<void>
+			},
+			{ sessionTitle?: string; scope?: string; signal?: AbortSignal },
+		]
+		expect(context).toMatchObject({
+			sessionTitle: '中性编辑器 Neutral writer 🌿',
+			scope: 'app',
+		})
+		expect(await store.has('write')).toBe(false)
+
+		await store.add('write')
+		expect(await store.has('write')).toBe(true)
+		expect(
+			JSON.parse(disk.get(sourcePath(created.id, APP_PERMISSIONS_FILE))!),
+		).toMatchObject({
+			schemaVersion: 1,
+			autoApprovedOperations: ['write'],
+		})
+
+		// A fresh host (simulating reopening the App or restarting Obsidian) sees the grant.
+		createPermissionGuardMock.mockClear()
+		const reopenedHost = service.createRuntimeHost(
+			created.id,
+			() => {},
+			created.manifest.title,
+		)
+		await reopenedHost.fs!('writeFile', ['笔记/记录🌿.md', '第二版 Second'])
+		const [, reopenedStore] = createPermissionGuardMock.mock.calls[0] as [
+			unknown,
+			{ has: (signature: string) => Promise<boolean> },
+		]
+		expect(await reopenedStore.has('write')).toBe(true)
+
+		// Revoking via the store immediately affects the live host.
+		await service.store.revokePermission(created.id, 'write')
+		expect(await reopenedStore.has('write')).toBe(false)
 	})
 })

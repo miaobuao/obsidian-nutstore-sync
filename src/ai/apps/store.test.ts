@@ -3,6 +3,7 @@ import {
 	APP_DATA_FILE,
 	APP_LOG_FILE,
 	APP_MANIFEST_FILE,
+	APP_PERMISSIONS_FILE,
 	APP_ROOT_DIR,
 	APP_STATE_FILE,
 	appDirectoryPath,
@@ -473,10 +474,20 @@ describe('App store over real vault directories', () => {
 
 		events.length = 0
 		await store.transact(created.id, [{ key: '计数 Count', value: 2 }])
+		await store.grantPermission(created.id, 'write')
 		await writeLocalTextAtomic(
 			app.vault,
 			path(created.id, APP_DATA_FILE),
 			JSON.stringify({ schemaVersion: 1, kv: {} }),
+		)
+		await writeLocalTextAtomic(
+			app.vault,
+			path(created.id, APP_PERMISSIONS_FILE),
+			JSON.stringify({
+				schemaVersion: 1,
+				autoApprovedOperations: ['write'],
+				updatedAt: 1,
+			}),
 		)
 		await writeLocalTextAtomic(app.vault, path(created.id, APP_LOG_FILE), '')
 		expect(events).toEqual([])
@@ -502,5 +513,59 @@ describe('App store over real vault directories', () => {
 		expect(events).toEqual([])
 		unsubscribe()
 		expect(pathListeners.size).toBe(0)
+	})
+
+	it('persists, deduplicates, revokes, and clears App permissions in permissions.json', async () => {
+		const store = new AppStore(app, lifecycle)
+		const created = await store.create(
+			'org.example.notes',
+			'中性笔记 Neutral notes 🌿',
+		)
+		const permissionsPath = `${directory(created.id)}/${APP_PERMISSIONS_FILE}`
+
+		expect(await store.readPermissions(created.id)).toEqual({
+			schemaVersion: 1,
+			autoApprovedOperations: [],
+			updatedAt: 0,
+		})
+		expect(disk.has(permissionsPath)).toBe(false)
+
+		await store.grantPermission(created.id, 'write')
+		await store.grantPermission(created.id, 'write')
+		await store.grantPermission(created.id, 'mkdir')
+
+		const reloaded = await new AppStore(app, lifecycle).readPermissions(
+			created.id,
+		)
+		expect(reloaded.autoApprovedOperations).toEqual(['write', 'mkdir'])
+		expect(JSON.parse(disk.get(permissionsPath)!)).toEqual(reloaded)
+
+		await store.revokePermission(created.id, 'write')
+		expect(
+			(await store.readPermissions(created.id)).autoApprovedOperations,
+		).toEqual(['mkdir'])
+
+		await store.clearPermissions(created.id)
+		expect(
+			(await store.readPermissions(created.id)).autoApprovedOperations,
+		).toEqual([])
+
+		// Corrupted permissions fail closed on read, and clearPermissions recovers.
+		seedFile(permissionsPath, '{bad json')
+		await expect(store.readPermissions(created.id)).rejects.toThrow(
+			/Invalid App permissions/,
+		)
+		await store.clearPermissions(created.id)
+		expect(
+			(await store.readPermissions(created.id)).autoApprovedOperations,
+		).toEqual([])
+
+		await store.remove(created.id)
+		await expect(store.readPermissions(created.id)).rejects.toThrow(
+			/App no longer exists/,
+		)
+		await expect(store.grantPermission(created.id, 'write')).rejects.toThrow(
+			/App no longer exists/,
+		)
 	})
 })

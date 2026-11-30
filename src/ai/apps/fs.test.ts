@@ -103,6 +103,7 @@ describe('App filesystem mount', () => {
 			'data.json',
 			'state.json',
 			'logs.jsonl',
+			'permissions.json',
 			'记录 Notes 🌿.md',
 		]) {
 			await expect(

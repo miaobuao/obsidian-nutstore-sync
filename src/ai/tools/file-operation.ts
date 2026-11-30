@@ -1,10 +1,25 @@
-export type AIFileOperation =
-	'copy' | 'delete' | 'edit' | 'mkdir' | 'move' | 'read' | 'write'
+export const AI_FILE_OPERATIONS = [
+	'copy',
+	'delete',
+	'edit',
+	'mkdir',
+	'move',
+	'read',
+	'write',
+] as const
+export type AIFileOperation = (typeof AI_FILE_OPERATIONS)[number]
 export type AISinglePathFileOperation = Exclude<
 	AIFileOperation,
 	'copy' | 'move'
 >
 export type AIDualPathFileOperation = Extract<AIFileOperation, 'copy' | 'move'>
+
+export const PERMISSION_OPERATION_SIGNATURES = [
+	...AI_FILE_OPERATIONS,
+	'settings:update',
+] as const
+export type PermissionOperationSignature =
+	(typeof PERMISSION_OPERATION_SIGNATURES)[number]
 
 export interface ReadTracker {
 	markRead(vaultPath: string): void

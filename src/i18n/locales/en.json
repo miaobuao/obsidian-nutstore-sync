@@ -694,6 +694,12 @@
 		"message": "AI is requesting to perform the following file operations:",
 		"purpose": "Purpose",
 		"sessionScopeHint": "\"Auto-approve this operation\" only applies to this chat session and resets after restarting Obsidian.",
+		"app": {
+			"title": "App Permission Request",
+			"label": "App \"{{title}}\" is requesting permission",
+			"message": "This App is requesting to perform the following file operations:",
+			"scopeHint": "\"Auto-approve this operation\" persists for this App and can be revoked in App permissions."
+		},
 		"allowOnce": "Approve",
 		"alwaysAllow": "Auto-approve this operation",
 		"deny": "Deny",
@@ -1250,6 +1256,10 @@
 	"apps": {
 		"openApp": "Open App",
 		"modify": "Continue editing",
+		"permissions": "Permissions",
+		"noAutoApprovedPermissions": "No auto-approved permissions",
+		"revokePermission": "Revoke",
+		"clearPermissions": "Revoke all",
 		"pin": "Pin to ribbon",
 		"unpin": "Unpin from ribbon",
 		"createApp": "Create App",

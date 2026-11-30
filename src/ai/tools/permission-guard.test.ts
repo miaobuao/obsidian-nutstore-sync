@@ -307,4 +307,65 @@ describe('revoked tool approval', () => {
 			expect(write).not.toHaveBeenCalled()
 		},
 	)
+
+	it('persists auto-approval through an async App store and passes app scope to the modal', async () => {
+		const saved = new Set<string>()
+		const guard = createPermissionGuard(
+			{} as never,
+			{
+				has: async (signature) => saved.has(signature),
+				add: async (signature) => {
+					saved.add(signature)
+				},
+			},
+			{
+				sessionTitle: '中性日记 Neutral journal 🌿',
+				scope: 'app',
+			},
+		)
+		modalOpenMock.mockResolvedValueOnce('auto-approve-operation')
+
+		await guard({ type: 'fs', fs: { kind: 'write', path: '日记/今天🌱.md' } })
+		await guard({ type: 'fs', fs: { kind: 'write', path: '日记/明天🌿.md' } })
+
+		expect(modalCtorMock).toHaveBeenCalledTimes(1)
+		expect(modalCtorMock).toHaveBeenCalledWith({
+			app: {},
+			request: {
+				type: 'fs',
+				fs: { kind: 'write', path: '日记/今天🌱.md' },
+				sessionTitle: '中性日记 Neutral journal 🌿',
+				scope: 'app',
+			},
+		})
+		expect(saved.has('write')).toBe(true)
+	})
+
+	it('aborts before opening the modal when cancelled during async store lookup', async () => {
+		const controller = new AbortController()
+		let resolveHas!: (approved: boolean) => void
+		const guard = createPermissionGuard(
+			{} as never,
+			{
+				has: () =>
+					new Promise<boolean>((resolve) => {
+						resolveHas = resolve
+					}),
+				add: vi.fn(),
+			},
+			{ signal: controller.signal },
+		)
+
+		const pending = guard({
+			type: 'fs',
+			fs: { kind: 'write', path: '笔记/取消🌱.md' },
+		})
+		const rejected = expect(pending).rejects.toMatchObject({
+			name: 'AbortError',
+		})
+		controller.abort()
+		resolveHas(false)
+		await rejected
+		expect(modalCtorMock).not.toHaveBeenCalled()
+	})
 })
