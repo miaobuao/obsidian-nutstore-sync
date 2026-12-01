@@ -698,6 +698,43 @@ describe('App runtime and trusted SVG boundary', () => {
 		}
 	})
 
+	it('neutralizes closing script sequences across comments, templates, and regexes without dynamic script injection', async () => {
+		const js = [
+			'// </script> 行注释 Comment 🌿',
+			'/* </SCRIPT> 块注释 Block */',
+			'const tpl = `prefix ${`inner </script> 嵌套`} </script> 中文 🧩`;',
+			'const re = /[</script]/;',
+			'const obj = { return: String.raw };',
+			'const tagged = obj.return`</script> 标签 🌿`;',
+			'let condMatch = false;',
+			'if (true) condMatch = /[</script]/.test("/");',
+			'const lt = 1</script/i;',
+			'document.querySelector("#out").textContent = `${tpl}:${re.test("/")}:${tagged}:${condMatch}:${lt}`;',
+		].join('\n')
+		const docText = runtimeDocument(
+			{ html: '<p id="out"></p>', css: '', javascript: js },
+			'neutral',
+		)
+		expect(docText).not.toContain("createElement('script')")
+		expect(docText.match(/<\/script/gi)).toHaveLength(2)
+
+		const dom = new JSDOM(docText, { runScripts: 'dangerously' })
+		try {
+			await timeout(10)
+			expect(dom.window.document.querySelector('#out')?.textContent).toBe(
+				'prefix inner </script> 嵌套 </script> 中文 🧩:true:</script> 标签 🌿:true:false',
+			)
+		} finally {
+			dom.window.close()
+		}
+
+		const invalidDoc = runtimeDocument(
+			{ html: '', css: '', javascript: 'const broken = "</script>' },
+			'neutral',
+		)
+		expect(invalidDoc.match(/<\/script/gi)).toHaveLength(2)
+	})
+
 	it('applies the markup policy inside nested templates before they are activated', async () => {
 		const dom = new JSDOM(
 			runtimeDocument(

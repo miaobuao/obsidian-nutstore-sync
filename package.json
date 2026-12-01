@@ -40,6 +40,7 @@
 		"@solid-primitives/i18n": "^2.2.1",
 		"@tanstack/solid-virtual": "^3.13.37",
 		"@toon-format/toon": "^4.4.0",
+		"acorn": "^8.18.0",
 		"ai": "^7.0.93",
 		"blob-polyfill": "^9.0.20240710",
 		"bytes-iec": "^3.1.1",
@@ -63,7 +64,7 @@
 		"uuid": "^13.0.2",
 		"webdav": "^5.10.0",
 		"yjs": "^13.6.32",
-		"zod": "catalog:"
+		"zod": "^4.6.7"
 	},
 	"devDependencies": {
 		"@eslint/compat": "^2.1.1",
