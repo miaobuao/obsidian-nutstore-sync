@@ -72,6 +72,7 @@ export interface SyncRunSnapshot {
 	hasLargeUploads?: boolean
 	failedCount: number
 	scanIssues: readonly ScanIssue[]
+	conflictCopyCount?: number
 	/** The failure that stopped the run, when its status is `error`. */
 	error?: Error
 }
@@ -148,20 +149,28 @@ export class ProgressService extends BaseService {
 					status: this.run.status === 'cancelling' ? 'cancelling' : 'syncing',
 				})
 			}),
-			onEndSync().subscribe(({ failedCount, showNotice, scanIssues = [] }) => {
-				const ended = this.finish({
-					// An unread subtree outranks failed tasks: it may hide more work.
-					status:
-						scanIssues.length > 0
-							? 'partialScan'
-							: failedCount > 0
-								? 'failedTasks'
-								: 'complete',
+			onEndSync().subscribe(
+				({
 					failedCount,
-					scanIssues,
-				})
-				if (ended) this.presentOutcome(showNotice)
-			}),
+					showNotice,
+					scanIssues = [],
+					conflictCopyCount = 0,
+				}) => {
+					const ended = this.finish({
+						// An unread subtree outranks failed tasks: it may hide more work.
+						status:
+							scanIssues.length > 0
+								? 'partialScan'
+								: failedCount > 0
+									? 'failedTasks'
+									: 'complete',
+						failedCount,
+						scanIssues,
+						conflictCopyCount,
+					})
+					if (ended) this.presentOutcome(showNotice)
+				},
+			),
 			onSyncError().subscribe((error) => {
 				this.finish({ status: 'error', error })
 			}),
@@ -212,10 +221,36 @@ export class ProgressService extends BaseService {
 	 */
 	private presentOutcome(showNotice: boolean) {
 		if ((this.progressModal && !this.retainedModalRun) || !this.run) return
+		const conflictCopyCount = this.run.conflictCopyCount ?? 0
+		if (conflictCopyCount > 0) {
+			this.showConflictCopyNotice(conflictCopyCount)
+		}
 		if (this.run.status === 'partialScan') this.showScanIssues()
 		else if (!showNotice) return
 		else if (this.run.status === 'failedTasks') this.showFailedTasks()
-		else new Notice(i18n.t('sync.complete'))
+		else if (conflictCopyCount === 0) new Notice(i18n.t('sync.complete'))
+	}
+
+	private showConflictCopyNotice(count: number) {
+		const summary = i18n.t('conflictResolver.syncNotice', { count })
+		if (typeof createFragment !== 'function') {
+			new Notice(summary, 10_000)
+			return
+		}
+		let notice: Notice | undefined
+		const fragment = createFragment((el) => {
+			el.createSpan({ text: `${summary} ` })
+			const action = el.createEl('a', {
+				text: i18n.t('conflictResolver.syncNoticeAction'),
+				href: '#',
+			})
+			action.addEventListener('click', (event) => {
+				event.preventDefault()
+				notice?.hide()
+				void this.plugin.sync.openConflictResolver()
+			})
+		})
+		notice = new Notice(fragment, 10_000)
 	}
 
 	/** One list at a time: a later run refreshes the open list instead of stacking. */

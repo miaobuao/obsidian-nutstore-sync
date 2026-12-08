@@ -48,6 +48,7 @@ export default class NutstorePlugin extends Plugin {
 		this.settingTab = new NutstoreSettingTab(this.app, this)
 		this.loaded = true
 		await this.applySettings()
+		this.sync.registerViews()
 		this.ai.registerViews()
 		this.protocolService.onload()
 		this.addSettingTab(this.settingTab)
@@ -70,7 +71,6 @@ export default class NutstorePlugin extends Plugin {
 		if (this.ai.lifecycle.active) {
 			this.ai.models.initializeFromLocalSettings()
 			await this.ai.chat.handleSettingsChanged()
-			await this.ai.conflicts.refresh()
 		}
 	}
 

@@ -14,7 +14,6 @@ import McpService from '~/services/mcp.service'
 import MemoryService from '~/services/memory.service'
 import ModelsPresetService from '~/services/models-preset.service'
 import NutstoreLlmGatewayService from '~/services/nutstore-llm-gateway.service'
-import AIConflictResolverService from '~/services/ai-conflict-resolver.service'
 import ChatboxView, { CHATBOX_VIEW_TYPE } from '~/views/chatbox.view'
 import {
 	MemoryEditorView,
@@ -34,7 +33,6 @@ export class AiModule {
 	gateway!: NutstoreLlmGatewayService
 	memory!: MemoryService
 	readonly models: ModelsPresetService
-	readonly conflicts: AIConflictResolverService
 	readonly lifecycle = new ModuleLifecycle(
 		(scope) => this.start(scope),
 		() => this.stop(),
@@ -42,7 +40,6 @@ export class AiModule {
 
 	constructor(private readonly plugin: NutstorePlugin) {
 		this.models = new ModelsPresetService(plugin)
-		this.conflicts = new AIConflictResolverService(plugin)
 	}
 
 	/** Host view factories live once; onOpen also gates restored workspace leaves. */
@@ -75,8 +72,6 @@ export class AiModule {
 		this.observeProviderReadiness(scope)
 		new AppRibbonManager(this.plugin, scope, this.apps)
 		this.models.initializeFromLocalSettings()
-		this.conflicts.onload()
-		scope.register(() => this.conflicts.onunload())
 		const icon = createScopedRibbonIcon(
 			this.plugin,
 			CHATBOX_AI_ICON_ID,

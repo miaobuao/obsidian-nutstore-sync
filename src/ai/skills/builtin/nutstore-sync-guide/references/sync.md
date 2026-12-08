@@ -98,41 +98,24 @@ sizes are an acceptable shortcut.
 A two-way file conflict occurs when both copies changed since their last
 known common state. The selected strategy applies to that file.
 
-| Strategy            | User-visible result                                                                                                                                                               | Use when                                                                      |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Conflict-free merge | Attempts to produce one merged text file without conflict markers. For JSON, independent object fields can be combined; competing changes to the same value keep the local value. | Both sides contain meaningful text edits and the user will review the result. |
-| Diff3 merge         | Writes Git-style `<<<<<<<`, `=======`, and `>>>>>>>` markers for overlapping edits.                                                                                               | The user wants to inspect and decide every overlap.                           |
-| Local priority      | Replaces the cloud copy with the local file.                                                                                                                                      | The local file is unquestionably correct.                                     |
-| Server priority     | Replaces the local copy with the cloud file.                                                                                                                                      | The cloud file is unquestionably correct.                                     |
+- **Merge when safe** combines supported changes without conflict markers.
+  Markdown and plain text merge non-overlapping line edits against the last
+  common version. JSON combines independent fields and keeps the local value
+  when both sides change the same field.
+- **Local priority** replaces the cloud copy with the local file.
+- **Server priority** replaces the local copy with the cloud file.
 
-Conflict-free merge uses these rules:
+If safe merge cannot combine a vault file, including a binary file, sync saves
+and verifies the local version on both sides as `<name>.conflict-<hash8>.<ext>`
+before placing the cloud version at the original path. The original is not
+renamed. Configuration, plugin, theme, and chat files never get conflict copies;
+if an automatic merge is unavailable or unsafe, the file is reported as failed
+and both versions stay unchanged. Files over the size limit are skipped.
 
-1. If both copies are identical, nothing changes.
-2. For JSON files, fields are merged one by one: independent fields are
-   combined, and a field changed on both sides keeps the local value.
-3. Otherwise DMP derives each branch's edits against the base snapshot, and
-   Yjs CRDT combines them. Edit boundaries preserve complete Unicode code points;
-   competing changes to the same identifiable base number keep the local value.
-4. If that fails, the merge is reported as failed rather than silently
-   overwriting anything, leaving the file for manual handling.
-
-The three-way merge is based on the last common base blob recorded for the
-file. Concurrent insertions can appear in either order; repeated merges are
-not guaranteed to produce identical results. A successful merge is written to
-both the local note and the remote copy. The independent Diff3 strategy still
-uses Git-style conflict markers.
-
-Automatic text merging is available only for recognized text formats, including
-Markdown, JSON, YAML, CSV, common source/configuration files, and plain text.
-It is not a safe choice for binary or unsupported file types; choose the
-authoritative side instead. Files over the configured size limit are skipped,
-including during conflict handling.
-
-When using conflict-free merge, review the merged note before relying on it.
-When using Diff3, resolve every marker block and make sure no markers remain.
-For a Markdown file with markers, a configured AI model enables the editor's
-conflict-resolution action, which opens a focused ChatBox task; it does not
-silently resolve the file.
+The resolver keeps independent text edits from both versions when this device
+has the common base for the exact pair. Otherwise it compares the two files
+directly. If a copy's bytes no longer match its filename hash, the resolver
+leaves it untouched so it can be reviewed manually.
 
 If the same path is a folder on one side and a file on the other, correct the
 layout manually before retrying. Do not promise that the plugin can merge that

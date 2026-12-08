@@ -120,6 +120,7 @@ beforeEach(() => {
 	active = true
 	modals.length = 0
 	outcomes.length = 0
+	const openConflictResolver = vi.fn()
 	service = new ProgressService({
 		app: {},
 		sync: {
@@ -129,6 +130,7 @@ beforeEach(() => {
 					return active
 				},
 			},
+			openConflictResolver,
 		},
 	} as unknown as NutstorePlugin)
 	service.onload()
@@ -450,6 +452,13 @@ describe('progress service end-of-run outcome', () => {
 		endWith(false, [])
 		expect(outcomes).toHaveLength(0)
 		expect(notice).not.toHaveBeenCalled()
+	})
+
+	it('announces conflict copies even after a background sync run', () => {
+		emitPreparingSync({ showNotice: false })
+		finished(1, 1, done(push('笔记 🌱.md')))
+		emitEndSync({ showNotice: false, failedCount: 0, conflictCopyCount: 2 })
+		expect(notice).toHaveBeenCalledTimes(1)
 	})
 
 	it('confirms a clean manual run with a notice', () => {

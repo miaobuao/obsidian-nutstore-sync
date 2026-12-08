@@ -51,7 +51,13 @@ export default class PullTask extends BaseTask {
 					receipt: { kind: 'unverified' },
 				} as const
 			}
-			const digest = await computeBufferDigest(downloaded.bytes, this.localPath)
+			const digest = await computeBufferDigest(
+				downloaded.bytes,
+				this.localPath,
+				{
+					configDir: this.vault.configDir,
+				},
+			)
 			return {
 				success: true,
 				receipt: {
