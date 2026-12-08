@@ -10,8 +10,7 @@ import type { StatModel } from '~/model/stat.model'
 import type { SyncRecordModel } from '~/model/sync-record.model'
 import { LogRetention } from '~/services/log-retention'
 import { SyncMode } from '~/settings'
-import { diff3MergeEngine } from '~/sync/core/merge-engines/diff3-merge'
-import { yjsTextMergeEngine } from '~/sync/core/merge-engines/yjs-text-merge'
+import { cleanTextMergeEngine } from '~/sync/core/merge-engines/diff3-merge'
 import type {
 	SyncDecisionInput,
 	TaskFactory,
@@ -231,7 +230,7 @@ describe('P0-2: TwoWay decider orphan record cleanup', () => {
 	})
 })
 
-describe('P0-3: Diff3 & Yjs no-base large Markdown merge', () => {
+describe('P0-3: Clean 3-way large Markdown merge', () => {
 	const lineCount = 3_000
 	const baseLines = Array.from({ length: lineCount }, (_, i) =>
 		i % 4 === 0 ? '' : `Line ${i}: 中性段落说明 sample ${i} 🌱`,
@@ -245,28 +244,14 @@ describe('P0-3: Diff3 & Yjs no-base large Markdown merge', () => {
 	const remoteText = remoteLines.join('\n')
 
 	bench(
-		'diff3MergeEngine merges 3,000-line Markdown (25% blank, 2 edits)',
+		'cleanTextMergeEngine merges 3,000-line Markdown (25% blank, 2 edits)',
 		() => {
-			diff3MergeEngine.merge({
+			cleanTextMergeEngine.merge({
 				baseContentText: baseText,
 				localContentText: localText,
 				remoteContentText: remoteText,
 				filePath: '笔记/sample🌱.md',
 				hasBase: true,
-			})
-		},
-		{ iterations: 2, warmupIterations: 0 },
-	)
-
-	bench(
-		'yjsTextMergeEngine merges 3,000-line Markdown without base (2 edits)',
-		() => {
-			yjsTextMergeEngine.merge({
-				baseContentText: '',
-				localContentText: localText,
-				remoteContentText: remoteText,
-				filePath: '笔记/sample🌱.md',
-				hasBase: false,
 			})
 		},
 		{ iterations: 2, warmupIterations: 0 },

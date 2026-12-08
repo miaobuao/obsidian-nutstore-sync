@@ -2,6 +2,7 @@ import { parse as bytesParse } from 'bytes-iec'
 import { clamp, isNil, isNumber } from 'es-toolkit/compat'
 import i18n from '~/i18n'
 import type { NutstoreSettings } from '~/settings'
+import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import { normalizeByteSizeInput } from '~/utils/download-chunk-size'
 import type { GlobFilterRule } from '~/utils/glob-match'
 import GlobMatch, { isVoidGlobMatchOptions } from '~/utils/glob-match'
@@ -98,12 +99,7 @@ const MAX_BYTES = bytesParse(MAX_FILE_SIZE, { mode: 'jedec' })!
 const MAX_FILTER_RULES = 200
 const MAX_SECONDS = 86400
 
-const CONFLICT_STRATEGIES = new Set<string>([
-	'no-conflict-merge',
-	'diff3',
-	'local-priority',
-	'server-priority',
-])
+const CONFLICT_STRATEGIES = new Set<string>(Object.values(ConflictStrategy))
 const SYNC_MODES = new Set<string>(['strict', 'loose'])
 const CONFIG_DIR_SYNC_MODES = new Set<string>(['none', 'bookmarks', 'all'])
 const LANGUAGES = new Set<string>(['zh', 'en', ''])

@@ -110,10 +110,6 @@ export default class SynchronizationSettings extends BaseSettings {
 						i18n.t('settings.conflictStrategy.noConflictMerge'),
 					)
 					.addOption(
-						ConflictStrategy.Diff3,
-						i18n.t('settings.conflictStrategy.diff3'),
-					)
-					.addOption(
 						ConflictStrategy.LocalPriority,
 						i18n.t('settings.conflictStrategy.localPriority'),
 					)

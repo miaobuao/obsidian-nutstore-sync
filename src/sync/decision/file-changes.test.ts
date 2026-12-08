@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SyncMode } from '~/settings'
-import type { ConflictStrategy } from '../tasks/conflict-resolve.task'
+import { ConflictStrategy } from '../tasks/conflict-resolve.task'
 import { evaluateRemoteFileChange, getFileChanges } from '../core/file-changes'
 import { hasFolderContentChanged } from '../core/has-folder-content-changed'
 import { SkipReason } from '../tasks/skipped.task'
@@ -80,7 +80,7 @@ function fixture(
 		settings: {
 			skipLargeFiles: { maxSize: '' },
 			mobileAppDownloadFileChunkSize: '',
-			conflictStrategy: 'diff3' as ConflictStrategy,
+			conflictStrategy: ConflictStrategy.NoConflictMerge,
 			syncMode: SyncMode.LOOSE,
 			configDir: '.obsidian',
 		},

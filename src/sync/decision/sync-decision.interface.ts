@@ -39,10 +39,11 @@ export interface ConflictTaskOptions extends TaskOptions {
 	localStat: StatModel
 	remoteStat: StatModel
 	mobileAppDownloadFileChunkSize?: string
+	allowsCopyPath?: (path: string) => boolean
 }
 
 export interface PullTaskOptions extends TaskOptions {
-	remoteSize: number
+	remoteSize?: number
 	expectedRemoteStat?: Extract<StatModel, { isDir: false }>
 	mobileAppDownloadFileChunkSize?: string
 }

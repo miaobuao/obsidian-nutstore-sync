@@ -1,25 +1,29 @@
 import { isEqual } from 'es-toolkit/compat'
+import { classifyPath } from '../path-classifier'
+import { detectJsonIndent, isPlainObject, type JsonValue } from './json-utils'
 import type {
 	IntelligentMergeParams,
 	IntelligentMergeResult,
 	MergeEngine,
 } from './types'
-import { yjsTextMergeEngine } from './yjs-text-merge'
 
 const MISSING_JSON_VALUE = Symbol('missing-json-value')
 
 type MissingJsonValue = typeof MISSING_JSON_VALUE
-type JsonValue =
-	null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+type ParsedJsonResult =
+	{ readonly ok: true; readonly value: JsonValue } | { readonly ok: false }
 
-export function isJsonPath(filePath: string): boolean {
-	return filePath.trim().toLowerCase().endsWith('.json')
+export function isJsonPath(filePath: string, configDir?: string): boolean {
+	const { kind } = classifyPath(filePath, configDir)
+	return kind === 'config-json' || kind === 'vault-json'
 }
 
-function isPlainJsonObject(
-	value: JsonValue | MissingJsonValue,
-): value is { [key: string]: JsonValue } {
-	return value !== null && typeof value === 'object' && !Array.isArray(value)
+function parseJsonValue(text: string): ParsedJsonResult {
+	try {
+		return { ok: true, value: JSON.parse(text) }
+	} catch {
+		return { ok: false }
+	}
 }
 
 function jsonValuesEqual(
@@ -32,6 +36,16 @@ function jsonValuesEqual(
 	return isEqual(left, right)
 }
 
+function mergeJsonValue(
+	base: JsonValue | MissingJsonValue,
+	local: JsonValue,
+	remote: JsonValue,
+): JsonValue
+function mergeJsonValue(
+	base: JsonValue | MissingJsonValue,
+	local: JsonValue | MissingJsonValue,
+	remote: JsonValue | MissingJsonValue,
+): JsonValue | MissingJsonValue
 function mergeJsonValue(
 	base: JsonValue | MissingJsonValue,
 	local: JsonValue | MissingJsonValue,
@@ -48,9 +62,9 @@ function mergeJsonValue(
 	}
 
 	if (
-		isPlainJsonObject(local) &&
-		isPlainJsonObject(remote) &&
-		(isPlainJsonObject(base) || base === MISSING_JSON_VALUE)
+		isPlainObject(local) &&
+		isPlainObject(remote) &&
+		(isPlainObject(base) || base === MISSING_JSON_VALUE)
 	) {
 		const baseObject = base === MISSING_JSON_VALUE ? ({} as const) : base
 		const keys = new Set([
@@ -78,70 +92,71 @@ function mergeJsonValue(
 	return local
 }
 
-function detectJsonIndent(text: string): string | number | undefined {
-	if (!text.includes('\n')) {
-		return undefined
-	}
-	const match = text.match(/\n([\t ]+)\S/)
-	if (!match) {
-		return 2
-	}
-	return match[1].startsWith('\t') ? '\t' : match[1].length
-}
-
 function mergeJsonStrings(
 	baseText: string,
 	localText: string,
 	remoteText: string,
 	hasBase: boolean,
-): string | undefined {
-	try {
-		const local = JSON.parse(localText) as JsonValue
-		const remote = JSON.parse(remoteText) as JsonValue
-		const base = hasBase
-			? (JSON.parse(baseText) as JsonValue)
-			: MISSING_JSON_VALUE
-		const merged = mergeJsonValue(base, local, remote)
+): IntelligentMergeResult {
+	const localParsed = parseJsonValue(localText)
+	const remoteParsed = parseJsonValue(remoteText)
 
-		if (merged === MISSING_JSON_VALUE) {
-			return undefined
+	if (!localParsed.ok && !remoteParsed.ok) {
+		return {
+			success: false,
+			conflictReason: 'invalid-syntax',
+			error: 'Invalid JSON on both local and remote',
 		}
-
-		const trailingNewline = localText.endsWith('\n') ? '\n' : ''
-		return (
-			JSON.stringify(merged, null, detectJsonIndent(localText)) +
-			trailingNewline
-		)
-	} catch {
-		return undefined
 	}
-}
+	if (!localParsed.ok) {
+		return {
+			success: false,
+			conflictReason: 'invalid-syntax',
+			error: 'Invalid JSON on local',
+		}
+	}
+	if (!remoteParsed.ok) {
+		return {
+			success: false,
+			conflictReason: 'invalid-syntax',
+			error: 'Invalid JSON on remote',
+		}
+	}
 
-export function createJsonMergeEngine(
-	fallbackEngine: MergeEngine = yjsTextMergeEngine,
-): MergeEngine {
+	if (isEqual(localParsed.value, remoteParsed.value)) {
+		return { success: true, isIdentical: true }
+	}
+
+	const baseParsed = hasBase
+		? parseJsonValue(baseText)
+		: ({ ok: false } as const)
+	const base = baseParsed.ok ? baseParsed.value : MISSING_JSON_VALUE
+	const merged = mergeJsonValue(base, localParsed.value, remoteParsed.value)
+
+	const trailingNewline = localText.endsWith('\n') ? '\n' : ''
 	return {
-		id: 'json',
-		match: isJsonPath,
-		merge(params: IntelligentMergeParams): IntelligentMergeResult {
-			const {
-				baseContentText,
-				localContentText,
-				remoteContentText,
-				hasBase = true,
-			} = params
-			const mergedJson = mergeJsonStrings(
-				baseContentText,
-				localContentText,
-				remoteContentText,
-				hasBase,
-			)
-			if (mergedJson !== undefined) {
-				return { success: true, mergedText: mergedJson }
-			}
-			return fallbackEngine.merge(params)
-		},
+		success: true,
+		mergedText:
+			JSON.stringify(merged, null, detectJsonIndent(localText)) +
+			trailingNewline,
 	}
 }
 
-export const jsonMergeEngine: MergeEngine = createJsonMergeEngine()
+export const jsonMergeEngine: MergeEngine = {
+	id: 'json',
+	match: isJsonPath,
+	merge(params: IntelligentMergeParams): IntelligentMergeResult {
+		const {
+			baseContentText,
+			localContentText,
+			remoteContentText,
+			hasBase = true,
+		} = params
+		return mergeJsonStrings(
+			baseContentText,
+			localContentText,
+			remoteContentText,
+			hasBase,
+		)
+	},
+}

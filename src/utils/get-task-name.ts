@@ -75,6 +75,8 @@ const SKIP_REASON_KEYS = {
 		'sync.skipReason.deleted-locally-but-changed-remotely',
 	[SkipReason.DeletedRemotelyButChangedLocally]:
 		'sync.skipReason.deleted-remotely-but-changed-locally',
+	[SkipReason.PathTypeConflict]: 'sync.skipReason.path-type-conflict',
+	[SkipReason.PathCaseConflict]: 'sync.skipReason.path-case-conflict',
 } as const satisfies Record<SkipReason, string>
 
 /** Localized at call time, so a retained descriptor follows the current language. */

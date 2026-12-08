@@ -21,6 +21,7 @@ import type NutstorePlugin from '~/index'
 import type { NutstoreLlmGatewayAuthSettings } from '~/services/nutstore-llm-gateway.service'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import { DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE } from '~/utils/download-chunk-size'
+import { CONFLICT_STAGING_GLOB } from '~/utils/config-dir-rules'
 import { GlobFilterRule } from '~/utils/glob-match'
 import { toggleClassTokens } from '~/utils/class-tokens'
 import AccountSettings from './sync/account'
@@ -84,21 +85,19 @@ export interface SyncSelection {
 }
 
 export type ConflictStrategyI18nKey =
-	'noConflictMerge' | 'diff3' | 'localPriority' | 'serverPriority'
+	'noConflictMerge' | 'localPriority' | 'serverPriority'
 
 export function getConflictStrategyI18nKey(
 	strategy: ConflictStrategy,
 ): ConflictStrategyI18nKey {
 	switch (strategy) {
-		case ConflictStrategy.NoConflictMerge:
-			return 'noConflictMerge'
 		case ConflictStrategy.LocalPriority:
 			return 'localPriority'
 		case ConflictStrategy.ServerPriority:
 			return 'serverPriority'
-		case ConflictStrategy.Diff3:
+		case ConflictStrategy.NoConflictMerge:
 		default:
-			return 'diff3'
+			return 'noConflictMerge'
 	}
 }
 
@@ -202,7 +201,7 @@ export const DEFAULT_SETTINGS: NutstoreSettings = {
 	syncMode: SyncMode.LOOSE,
 	filterRules: {
 		rules: [
-			'**/*.nutstore-sync-*.download',
+			CONFLICT_STAGING_GLOB,
 			'**/__MACOSX',
 			'**/.DS_Store',
 			'**/.env',

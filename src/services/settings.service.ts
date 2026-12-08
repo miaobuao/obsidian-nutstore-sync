@@ -65,8 +65,10 @@ export default class SettingsService extends BaseService {
 		const {
 			syncModule: legacySyncModule,
 			aiModule: legacyAiModule,
+			conflictStrategy: storedStrategy,
 			...syncedSettings
-		} = storedSettings as Partial<NutstoreSettings> & LegacyModuleSettings
+		} = storedSettings as Omit<Partial<NutstoreSettings>, 'conflictStrategy'> &
+			LegacyModuleSettings & { conflictStrategy?: unknown }
 		// Module states moved to device-local settings; keep the old synced
 		// values only as a one-time seed for devices without a local choice.
 		this.legacyModules = {
@@ -74,12 +76,10 @@ export default class SettingsService extends BaseService {
 			ai: legacyAiModule,
 		}
 		this.plugin.settings = Object.assign({}, DEFAULT_SETTINGS, syncedSettings)
-		if (
-			storedSettings?.conflictStrategy !== undefined &&
-			!Object.values(ConflictStrategy).includes(storedSettings.conflictStrategy)
-		) {
-			this.plugin.settings.conflictStrategy = DEFAULT_SETTINGS.conflictStrategy
-		}
+		this.plugin.settings.conflictStrategy =
+			Object.values(ConflictStrategy).find(
+				(strategy) => strategy === storedStrategy,
+			) ?? ConflictStrategy.NoConflictMerge
 		// Stored data may predate the unified `{ rules }` shape and still use
 		// the legacy `{ exclusionRules, inclusionRules }` split; the parameter
 		// type accepts both.

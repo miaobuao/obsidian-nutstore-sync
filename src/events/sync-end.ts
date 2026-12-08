@@ -5,6 +5,7 @@ interface SyncEndProps {
 	showNotice: boolean
 	failedCount: number
 	scanIssues?: readonly ScanIssue[]
+	conflictCopyCount?: number
 }
 
 const endSync = new Subject<SyncEndProps>()

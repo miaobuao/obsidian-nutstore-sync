@@ -1,9 +1,8 @@
-import i18n from '~/i18n'
-import { StatModel } from '~/model/stat.model'
+import { hasKnownFileSize, StatModel } from '~/model/stat.model'
 import { SyncRecordModel } from '~/model/sync-record.model'
 import { blobStore } from '~/storage/blob'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
-import { isMergeablePath } from '~/sync/utils/is-mergeable-path'
+import { matchMergeEngine } from '../core/merge-engines/router'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
 import {
 	downloadRemoteFile,
@@ -16,19 +15,49 @@ import {
 	readLocalBinary,
 	writeLocalBinary,
 } from '~/utils/local-vault-io'
-import { statVaultItem } from '~/utils/stat-vault-item'
+import { statMatchingLocalFile, statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
+import { resolveAutoMerge } from '../core/merge-utils'
 import {
-	IntelligentMergeParams,
-	IntelligentMergeResult,
-	resolveByDiff3Merge,
-	resolveByIntelligentMerge,
-} from '../core/merge-utils'
-import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
+	parseConflictCopyPath,
+	publishSafeConflictCopy,
+} from '../core/conflict-copy'
+import { allowsConflictCopy } from '../core/path-classifier'
+import {
+	BaseTask,
+	BaseTaskOptions,
+	toTaskError,
+	type TaskResult,
+} from './task.interface'
+
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+function decodeStrictUtf8(buffer: ArrayBuffer): string | null {
+	try {
+		return strictUtf8Decoder.decode(buffer)
+	} catch {
+		return null
+	}
+}
+
+function withKnownRemoteSize(
+	remote: Extract<StatModel, { isDir: false }>,
+	overrides: {
+		path: string
+		size: number
+		mtime: number
+		etag: string | null
+	},
+): Extract<StatModel, { isDir: false }> {
+	const { sizeUnknown: _, ...rest } = remote
+	return {
+		...rest,
+		...overrides,
+	}
+}
 
 export enum ConflictStrategy {
 	NoConflictMerge = 'no-conflict-merge',
-	Diff3 = 'diff3',
 	LocalPriority = 'local-priority',
 	ServerPriority = 'server-priority',
 }
@@ -41,6 +70,7 @@ export default class ConflictResolveTask extends BaseTask {
 			remoteStat?: StatModel
 			localStat?: StatModel
 			mobileAppDownloadFileChunkSize?: string
+			allowsCopyPath?: (path: string) => boolean
 		},
 	) {
 		super(options)
@@ -72,7 +102,12 @@ export default class ConflictResolveTask extends BaseTask {
 				throw new Error('Local path is a directory: ' + this.localPath)
 			}
 
-			if (local.size === 0 && remote.size === 0) {
+			if (
+				hasKnownFileSize(local) &&
+				hasKnownFileSize(remote) &&
+				local.size === 0 &&
+				remote.size === 0
+			) {
 				if (!remote.etag) {
 					return {
 						success: true,
@@ -82,6 +117,7 @@ export default class ConflictResolveTask extends BaseTask {
 				const digest = await computeBufferDigest(
 					new ArrayBuffer(0),
 					this.localPath,
+					{ configDir: this.vault.configDir },
 				)
 				return {
 					success: true,
@@ -96,17 +132,17 @@ export default class ConflictResolveTask extends BaseTask {
 
 			switch (this.options.strategy) {
 				case ConflictStrategy.NoConflictMerge:
-					return await this.execMerge(
-						resolveByIntelligentMerge,
-						'NoConflictMerge',
-						remote,
-					)
-				case ConflictStrategy.Diff3:
-					return await this.execMerge(resolveByDiff3Merge, 'Diff3', remote)
+					return await this.execMerge(remote)
 				case ConflictStrategy.LocalPriority:
 					return await this.execLocalPriority(remote)
 				case ConflictStrategy.ServerPriority:
 					return await this.execServerPriority(remote)
+				default: {
+					const exhaustiveCheck: never = this.options.strategy
+					throw new Error(
+						`Unsupported conflict strategy: ${String(exhaustiveCheck)}`,
+					)
+				}
 			}
 		} catch (e) {
 			this.logger.error(`[ConflictResolve] failed: ${this.localPath}`, e)
@@ -159,6 +195,7 @@ export default class ConflictResolveTask extends BaseTask {
 				if (
 					remoteStat.isDir ||
 					!remoteStat.etag ||
+					!hasKnownFileSize(remoteStat) ||
 					remoteStat.size !== localContent.byteLength ||
 					(uploaded.etag && remoteStat.etag !== uploaded.etag)
 				) {
@@ -167,7 +204,9 @@ export default class ConflictResolveTask extends BaseTask {
 						receipt: { kind: 'unverified' },
 					} as const
 				}
-				const digest = await computeBufferDigest(localContent, this.localPath)
+				const digest = await computeBufferDigest(localContent, this.localPath, {
+					configDir: this.vault.configDir,
+				})
 				return {
 					success: true,
 					receipt: {
@@ -202,7 +241,7 @@ export default class ConflictResolveTask extends BaseTask {
 				webdav: this.webdav,
 				remotePath: this.remotePath,
 				localPath: this.localPath,
-				remoteSize: remote.size,
+				remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
 				expectedEtag: remote.etag,
 				mobileAppDownloadFileChunkSize:
 					this.options.mobileAppDownloadFileChunkSize,
@@ -219,19 +258,24 @@ export default class ConflictResolveTask extends BaseTask {
 					receipt: { kind: 'unverified' },
 				} as const
 			}
-			const digest = await computeBufferDigest(downloaded.bytes, this.localPath)
+			const digest = await computeBufferDigest(
+				downloaded.bytes,
+				this.localPath,
+				{
+					configDir: this.vault.configDir,
+				},
+			)
 			return {
 				success: true,
 				receipt: {
 					kind: 'synced',
 					local: localAfter,
-					remote: {
-						...remote,
+					remote: withKnownRemoteSize(remote, {
 						path: this.localPath,
 						size: downloaded.size,
 						mtime: downloaded.mtime ?? remote.mtime,
 						etag: downloaded.etag,
-					},
+					}),
 					...digest,
 				},
 			} as const
@@ -242,23 +286,6 @@ export default class ConflictResolveTask extends BaseTask {
 			)
 			return { success: false, error: toTaskError(e, this) }
 		}
-	}
-
-	private async isLocalSnapshotCurrent(
-		expected: Extract<StatModel, { isDir: false }>,
-		expectedBytes: ArrayBuffer,
-	): Promise<boolean> {
-		const current = await statVaultItem(this.vault, this.localPath)
-		if (
-			!current ||
-			current.isDir ||
-			!isSameTime(current.mtime, expected.mtime) ||
-			current.size !== expectedBytes.byteLength
-		) {
-			return false
-		}
-		const currentBytes = await readLocalBinary(this.vault, this.localPath)
-		return arrayBufferEquals(currentBytes, expectedBytes)
 	}
 
 	private async readLocalMergeSnapshot(): Promise<{
@@ -277,49 +304,37 @@ export default class ConflictResolveTask extends BaseTask {
 		const localBuffer = await readLocalBinary(this.vault, this.localPath)
 		const localAfterRead = await statVaultItem(this.vault, this.localPath)
 		const localSnapshotValid =
-			Boolean(localAfterRead) &&
-			!localAfterRead!.isDir &&
-			isSameTime(localAfterRead!.mtime, localBefore.mtime) &&
-			localAfterRead!.size === localBuffer.byteLength
+			!!localAfterRead &&
+			!localAfterRead.isDir &&
+			localAfterRead.mtime === localBefore.mtime &&
+			localBefore.size === localBuffer.byteLength &&
+			localAfterRead.size === localBuffer.byteLength
 		return { localBefore, localBuffer, localSnapshotValid }
 	}
 
 	async execMerge(
-		resolver: (
-			params: IntelligentMergeParams,
-		) => IntelligentMergeResult | Promise<IntelligentMergeResult>,
-		strategyName: string,
-		remote?: Extract<StatModel, { isDir: false }>,
-	) {
+		resolvedRemote: Extract<StatModel, { isDir: false }>,
+	): Promise<TaskResult> {
 		try {
-			const resolvedRemote =
-				remote ??
-				(await (async () => {
-					const stat = await statWebDAVItem(this.webdav, this.remotePath)
-					if (stat.isDir) {
-						throw new Error('Remote path is a directory: ' + this.remotePath)
-					}
-					return stat
-				})())
-
 			let snapshot = await this.readLocalMergeSnapshot()
 
 			const fetched = await fetchRemoteFileBytes({
 				webdav: this.webdav,
 				remotePath: this.remotePath,
-				remoteSize: resolvedRemote.size,
+				remoteSize: hasKnownFileSize(resolvedRemote)
+					? resolvedRemote.size
+					: undefined,
 				expectedEtag: resolvedRemote.etag,
 				mobileAppDownloadFileChunkSize:
 					this.options.mobileAppDownloadFileChunkSize,
 			})
 			const remoteBuffer = fetched.bytes
-			const pinnedRemote: Extract<StatModel, { isDir: false }> = {
-				...resolvedRemote,
+			const pinnedRemote = withKnownRemoteSize(resolvedRemote, {
 				path: this.localPath,
 				size: fetched.size,
 				mtime: fetched.mtime ?? resolvedRemote.mtime,
 				etag: fetched.etag,
-			}
+			})
 
 			const { record } = this.options
 			let baseBlob: Blob | null = null
@@ -342,6 +357,13 @@ export default class ConflictResolveTask extends BaseTask {
 				}
 				const { localBefore, localBuffer, localSnapshotValid } = snapshot
 				const canRetryRemerge = attempt + 1 < maxLocalRemergeAttempts
+				const isLocalSnapshotCurrent = () =>
+					statMatchingLocalFile(
+						this.vault,
+						this.localPath,
+						localBuffer,
+						localBefore.mtime,
+					)
 
 				if (arrayBufferEquals(localBuffer, remoteBuffer)) {
 					if (!pinnedRemote.etag) {
@@ -350,17 +372,20 @@ export default class ConflictResolveTask extends BaseTask {
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					if (
-						!localSnapshotValid ||
-						!(await this.isLocalSnapshotCurrent(localBefore, localBuffer))
-					) {
+					if (!localSnapshotValid || !(await isLocalSnapshotCurrent())) {
 						if (canRetryRemerge) continue
 						return {
 							success: true,
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					const digest = await computeBufferDigest(localBuffer, this.localPath)
+					const digest = await computeBufferDigest(
+						localBuffer,
+						this.localPath,
+						{
+							configDir: this.vault.configDir,
+						},
+					)
 					return {
 						success: true,
 						receipt: {
@@ -372,31 +397,69 @@ export default class ConflictResolveTask extends BaseTask {
 					} as const
 				}
 
-				const localIsMergeable = isMergeablePath(this.localPath)
-				const remoteIsMergeable = isMergeablePath(this.remotePath)
+				const mergeEngine = matchMergeEngine(
+					this.localPath,
+					this.vault.configDir,
+				)
+				const localText = mergeEngine ? decodeStrictUtf8(localBuffer) : null
+				const remoteText = mergeEngine ? decodeStrictUtf8(remoteBuffer) : null
+				const decodedBaseText =
+					baseBlob && localText !== null && remoteText !== null
+						? decodeStrictUtf8(await baseBlob.arrayBuffer())
+						: null
+				const mergeResult =
+					localText === null || remoteText === null
+						? undefined
+						: resolveAutoMerge({
+								localContentText: localText,
+								remoteContentText: remoteText,
+								baseContentText: decodedBaseText ?? '',
+								filePath: this.localPath,
+								configDir: this.vault.configDir,
+								hasBase: decodedBaseText !== null,
+							})
 
-				if (!(localIsMergeable && remoteIsMergeable)) {
-					throw new Error(i18n.t('sync.error.mergeNotSupported'))
+				if (!localSnapshotValid || !(await isLocalSnapshotCurrent())) {
+					if (canRetryRemerge) continue
+					return { success: true, receipt: { kind: 'unverified' } }
 				}
 
-				const localText = await new Blob([new Uint8Array(localBuffer)]).text()
-				const remoteText = await new Blob([new Uint8Array(remoteBuffer)]).text()
-				const baseText = (await baseBlob?.text()) ?? ''
-
-				const mergeResult = await resolver({
-					localContentText: localText,
-					remoteContentText: remoteText,
-					baseContentText: baseText,
-					filePath: this.localPath,
-					hasBase: baseBlob !== null,
-				})
-
-				this.logger.info(
-					`[ConflictResolve/${strategyName}] ${this.localPath}: merge ${mergeResult.success ? 'ok' : 'failed'}`,
-				)
-
-				if (!mergeResult.success) {
-					throw new Error(i18n.t('sync.error.failedToAutoMerge'))
+				if (!mergeResult?.success || remoteText === null) {
+					if (!allowsConflictCopy(this.localPath, this.vault.configDir)) {
+						const reason = mergeResult?.error ?? 'Cannot safely merge this file'
+						return {
+							success: false,
+							skipRecord: true,
+							error: toTaskError(new Error(reason), this),
+						}
+					}
+					const records = await publishSafeConflictCopy(
+						this.options,
+						{
+							localStat: localBefore,
+							remoteStat: { ...pinnedRemote, path: this.remotePath },
+							localBuffer,
+							remoteBuffer,
+						},
+						this.options.allowsCopyPath,
+					)
+					if (
+						mergeResult?.segments &&
+						baseKey &&
+						records.original.contentHash &&
+						records.copy.contentHash &&
+						parseConflictCopyPath(records.copy.local.path)?.originalPath ===
+							this.localPath
+					) {
+						records.copy.conflictBase = {
+							key: baseKey,
+							originalContentHash: records.original.contentHash,
+						}
+					}
+					return {
+						success: true,
+						receipt: { kind: 'conflict-copy', ...records },
+					}
 				}
 
 				const mergedText = mergeResult.isIdentical
@@ -406,16 +469,6 @@ export default class ConflictResolveTask extends BaseTask {
 				// Remote-wins (including decoded-equal but byte-different BOM mismatches):
 				// write raw remote bytes only if local has not changed during fetch/merge.
 				if (mergeResult.isIdentical || mergedText === remoteText) {
-					if (
-						!localSnapshotValid ||
-						!(await this.isLocalSnapshotCurrent(localBefore, localBuffer))
-					) {
-						if (canRetryRemerge) continue
-						return {
-							success: true,
-							receipt: { kind: 'unverified' },
-						} as const
-					}
 					// Write raw remote bytes so UTF-8 BOM or non-canonical byte sequences stay byte-identical.
 					await writeLocalBinary(this.vault, this.localPath, remoteBuffer)
 					const localAfter = await statVaultItem(this.vault, this.localPath)
@@ -430,7 +483,13 @@ export default class ConflictResolveTask extends BaseTask {
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					const digest = await computeBufferDigest(remoteBuffer, this.localPath)
+					const digest = await computeBufferDigest(
+						remoteBuffer,
+						this.localPath,
+						{
+							configDir: this.vault.configDir,
+						},
+					)
 					return {
 						success: true,
 						receipt: {
@@ -439,18 +498,6 @@ export default class ConflictResolveTask extends BaseTask {
 							remote: pinnedRemote,
 							...digest,
 						},
-					} as const
-				}
-
-				// Re-verify local snapshot before uploading so edits made during GET trigger re-merge.
-				if (
-					!localSnapshotValid ||
-					!(await this.isLocalSnapshotCurrent(localBefore, localBuffer))
-				) {
-					if (canRetryRemerge) continue
-					return {
-						success: true,
-						receipt: { kind: 'unverified' },
 					} as const
 				}
 
@@ -476,7 +523,7 @@ export default class ConflictResolveTask extends BaseTask {
 				let recordedLocal: Extract<StatModel, { isDir: false }>
 				if (!localWins) {
 					// Never overwrite local edits made while the merged result was uploading.
-					if (!(await this.isLocalSnapshotCurrent(localBefore, localBuffer))) {
+					if (!(await isLocalSnapshotCurrent())) {
 						return {
 							success: true,
 							receipt: { kind: 'unverified' },
@@ -497,7 +544,7 @@ export default class ConflictResolveTask extends BaseTask {
 					recordedLocal = localAfter
 				} else {
 					// Local file was not rewritten; only stamp the pre-upload snapshot if still unchanged.
-					if (!(await this.isLocalSnapshotCurrent(localBefore, localBuffer))) {
+					if (!(await isLocalSnapshotCurrent())) {
 						return {
 							success: true,
 							receipt: { kind: 'unverified' },
@@ -511,6 +558,7 @@ export default class ConflictResolveTask extends BaseTask {
 					if (
 						remoteStat.isDir ||
 						!remoteStat.etag ||
+						!hasKnownFileSize(remoteStat) ||
 						remoteStat.size !== uploadBytes.byteLength ||
 						(uploaded.etag && remoteStat.etag !== uploaded.etag)
 					) {
@@ -519,7 +567,13 @@ export default class ConflictResolveTask extends BaseTask {
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					const digest = await computeBufferDigest(uploadBytes, this.localPath)
+					const digest = await computeBufferDigest(
+						uploadBytes,
+						this.localPath,
+						{
+							configDir: this.vault.configDir,
+						},
+					)
 					return {
 						success: true,
 						receipt: {
@@ -542,10 +596,7 @@ export default class ConflictResolveTask extends BaseTask {
 				receipt: { kind: 'unverified' },
 			} as const
 		} catch (e) {
-			this.logger.error(
-				`[ConflictResolve/${strategyName}] failed: ${this.localPath}`,
-				e,
-			)
+			this.logger.error(`[ConflictResolve/Merge] failed: ${this.localPath}`, e)
 			return { success: false, error: toTaskError(e, this) }
 		}
 	}

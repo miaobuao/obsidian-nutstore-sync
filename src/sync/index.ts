@@ -46,6 +46,7 @@ import {
 import { statVaultItem } from '~/utils/stat-vault-item'
 import { stdRemotePath } from '~/utils/std-remote-path'
 import NutstorePlugin from '..'
+import { getPathCollisionKey } from './core/path-collisions'
 import ReceiveOnlySyncDecider, {
 	ReceiveOnlyRevertLocalChangesSyncDecider,
 } from './decision/receive-only.decider'
@@ -357,6 +358,7 @@ export class NutstoreSync {
 			}
 
 			let cancelledMoveSources = new Set<string>()
+			const cancelledLocalDeletes = new Set<string>()
 			if (
 				showNotice &&
 				settings.confirmBeforeSync &&
@@ -365,6 +367,9 @@ export class NutstoreSync {
 				const initialMoveTasks = confirmedTasks.filter(
 					(t): t is MoveRemoteTask => t instanceof MoveRemoteTask,
 				)
+				const initialRemoveLocalTasks = confirmedTasks.filter(
+					(t): t is RemoveLocalTask => t instanceof RemoveLocalTask,
+				)
 				this.plugin.sync.progress.closeProgressModal()
 				const confirmExec = await closeModalOnAbort(
 					new TaskListConfirmModal(this.app, confirmedTasks),
@@ -372,12 +377,17 @@ export class NutstoreSync {
 				).openAndWait()
 				if (confirmExec.confirm) {
 					confirmedTasks = confirmExec.tasks
-					const retainedMoves = new Set(confirmedTasks)
+					const retainedTasks = new Set(confirmedTasks)
 					cancelledMoveSources = new Set(
 						initialMoveTasks
-							.filter((task) => !retainedMoves.has(task))
+							.filter((task) => !retainedTasks.has(task))
 							.map((task) => task.fromLocalPath),
 					)
+					for (const task of initialRemoveLocalTasks) {
+						if (!retainedTasks.has(task)) {
+							cancelledLocalDeletes.add(task.localPath)
+						}
+					}
 					this.plugin.sync.progress.showProgressModal()
 				} else {
 					emitSyncCancelled()
@@ -562,6 +572,12 @@ export class NutstoreSync {
 					}
 
 					// Replace task list, putting mkdir tasks first
+					for (const removeTask of removeLocalTasks) {
+						if (!deleteTaskSet.has(removeTask)) {
+							cancelledLocalDeletes.add(removeTask.localPath)
+						}
+					}
+
 					const otherTasks: BaseTask[] = []
 					const deleteTasks: RemoveLocalTask[] = []
 
@@ -595,6 +611,7 @@ export class NutstoreSync {
 
 			const optimizedTasks = optimizeTasksForExecution(confirmedTasksUniq, {
 				cancelledMoveSources,
+				cancelledLocalDeletes,
 			}).filter((task) => this.scope.allowsTask(task))
 
 			if (confirmedTasks.length > 500 && Platform.isDesktopApp) {
@@ -642,12 +659,14 @@ export class NutstoreSync {
 				completed: 0,
 			}
 			const failedMoveSources = new Set<string>()
+			const failedLocalDeleteCollisionKeys = new Set<string>()
 
 			for (const taskChunk of taskChunks) {
 				const chunkResult = await this.execTasks(
 					taskChunk,
 					progress,
 					failedMoveSources,
+					failedLocalDeleteCollisionKeys,
 				)
 				allTasksResult.push(...chunkResult)
 				shouldReloadSettings ||= taskChunk.some((task, index) =>
@@ -674,6 +693,9 @@ export class NutstoreSync {
 			}
 
 			const failedCount = allTasksResult.filter((r) => !r.success).length
+			const conflictCopyCount = allTasksResult.filter(
+				(r) => r.success && r.receipt?.kind === 'conflict-copy',
+			).length
 			this.logger.info(
 				`[Sync] Completed: ${allTasksResult.length - failedCount} success, ${failedCount} failed`,
 			)
@@ -693,7 +715,12 @@ export class NutstoreSync {
 				)
 			}
 
-			emitEndSync({ failedCount, showNotice, scanIssues: this.scope.issues })
+			emitEndSync({
+				failedCount,
+				showNotice,
+				scanIssues: this.scope.issues,
+				conflictCopyCount,
+			})
 			return { completed: true, ranTasks: true, shouldReloadSettings }
 		} catch (error) {
 			const rateLimitedUntil = is503Error(error)
@@ -734,11 +761,7 @@ export class NutstoreSync {
 		}
 
 		if (task instanceof ConflictResolveTask) {
-			return [
-				ConflictStrategy.NoConflictMerge,
-				ConflictStrategy.Diff3,
-				ConflictStrategy.ServerPriority,
-			].includes(task.options.strategy)
+			return task.options.strategy !== ConflictStrategy.LocalPriority
 		}
 
 		return false
@@ -759,6 +782,7 @@ export class NutstoreSync {
 		tasks: BaseTask[],
 		progress: { total: number; completedCount: number },
 		failedMoveSources: Set<string>,
+		failedLocalDeleteCollisionKeys: Set<string>,
 	) {
 		const res: TaskResult[] = []
 		// Filter out NoopTask and CleanRecordTask from total count for progress display
@@ -812,10 +836,30 @@ export class NutstoreSync {
 						task,
 					),
 				}
+			} else if (
+				task instanceof PullTask &&
+				failedLocalDeleteCollisionKeys.has(getPathCollisionKey(task.localPath))
+			) {
+				this.logger.warn(
+					`[Sync] Skipping pull of ${task.localPath} because a preceding case-colliding local removal failed`,
+				)
+				taskResult = {
+					success: false,
+					skipRecord: true,
+					error: new TaskError(
+						i18n.t('sync.skipReason.path-case-conflict'),
+						task,
+					),
+				}
 			} else {
 				taskResult = await this.executeWithRetry(task)
 				if (task instanceof MoveRemoteTask && !taskResult.success) {
 					failedMoveSources.add(task.fromLocalPath)
+				}
+				if (task instanceof RemoveLocalTask && !taskResult.success) {
+					failedLocalDeleteCollisionKeys.add(
+						getPathCollisionKey(task.localPath),
+					)
 				}
 			}
 

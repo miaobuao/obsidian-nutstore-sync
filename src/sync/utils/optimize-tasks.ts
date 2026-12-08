@@ -3,9 +3,12 @@ import { isSub } from '~/utils/is-sub'
 import CleanRecordTask from '../tasks/clean-record.task'
 import MkdirRemoteTask from '../tasks/mkdir-remote.task'
 import MoveRemoteTask from '../tasks/move-remote.task'
+import PullTask from '../tasks/pull.task'
 import PushTask from '../tasks/push.task'
+import RemoveLocalTask from '../tasks/remove-local.task'
 import RemoveRemoteTask from '../tasks/remove-remote.task'
 import { BaseTask } from '../tasks/task.interface'
+import { getPathCollisionKey } from '../core/path-collisions'
 import { mergeMkdirTasks } from './merge-mkdir-tasks'
 import { mergeRemoveRemoteTasks } from './merge-remove-remote-tasks'
 
@@ -62,9 +65,15 @@ export function optimizeTasksForExecution(
 	tasks: readonly BaseTask[],
 	options?: {
 		cancelledMoveSources?: ReadonlySet<string>
+		cancelledLocalDeletes?: ReadonlySet<string>
 	},
 ): BaseTask[] {
 	const cancelledMoveSources = options?.cancelledMoveSources
+	const cancelledLocalDeleteKeys = new Set(
+		[...(options?.cancelledLocalDeletes ?? [])].map((p) =>
+			getPathCollisionKey(p),
+		),
+	)
 	const cleanRecordTasks: CleanRecordTask[] = []
 	const mkdirTasks: MkdirRemoteTask[] = []
 	const moveRemoteTasks: MoveRemoteTask[] = []
@@ -85,6 +94,17 @@ export function optimizeTasksForExecution(
 		}
 	}
 
+	const safeOtherTasks =
+		cancelledLocalDeleteKeys.size > 0
+			? otherTasks.filter(
+					(task) =>
+						!(
+							task instanceof PullTask &&
+							cancelledLocalDeleteKeys.has(getPathCollisionKey(task.localPath))
+						),
+				)
+			: otherTasks
+
 	const safeRemoveRemoteTasks =
 		cancelledMoveSources && cancelledMoveSources.size > 0
 			? removeRemoteTasks.filter(
@@ -98,7 +118,9 @@ export function optimizeTasksForExecution(
 	const writeTargetPaths: string[] = [
 		...mkdirTasks.map((t) => t.localPath),
 		...moveRemoteTasks.map((t) => t.localPath),
-		...otherTasks.filter((t) => t instanceof PushTask).map((t) => t.localPath),
+		...safeOtherTasks
+			.filter((t) => t instanceof PushTask)
+			.map((t) => t.localPath),
 	]
 	const activeMoveSources = moveRemoteTasks.map((t) => t.fromLocalPath)
 
@@ -126,11 +148,30 @@ export function optimizeTasksForExecution(
 		postRemoveRemoteTasks,
 	)
 
+	const pullCollisionKeys = new Set(
+		safeOtherTasks
+			.filter((task): task is PullTask => task instanceof PullTask)
+			.map((task) => getPathCollisionKey(task.localPath)),
+	)
+	const prePullRemoveLocalTasks: RemoveLocalTask[] = []
+	const remainingOtherTasks: BaseTask[] = []
+	for (const task of safeOtherTasks) {
+		if (
+			task instanceof RemoveLocalTask &&
+			pullCollisionKeys.has(getPathCollisionKey(task.localPath))
+		) {
+			prePullRemoveLocalTasks.push(task)
+		} else {
+			remainingOtherTasks.push(task)
+		}
+	}
+
 	return [
 		...mergedPreRemoveRemoteTasks,
 		...mergedMkdirTasks,
 		...moveRemoteTasks,
-		...otherTasks,
+		...prePullRemoveLocalTasks,
+		...remainingOtherTasks,
 		...mergedCleanRecordTasks,
 		...mergedPostRemoveRemoteTasks,
 	]

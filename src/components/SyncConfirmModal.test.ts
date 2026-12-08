@@ -54,7 +54,8 @@ describe('SyncConfirmModal behavior and per-run isolation', () => {
 				expect(input!.checked).toBe(true)
 			}
 
-			expect(modal.contentEl.querySelectorAll('input')).toHaveLength(9)
+			expect(modal.contentEl.querySelectorAll('input')).toHaveLength(8)
+			expect(modal.contentEl.querySelector('input[value="diff3"]')).toBeNull()
 			const remoteEl = modal.contentEl.querySelector<HTMLElement>(
 				'.sync-confirm-modal__remote',
 			)!

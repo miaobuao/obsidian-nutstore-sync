@@ -7,26 +7,16 @@ export enum SkipReason {
 	ConflictInReceiveOnlyMode = 'conflict-in-receive-only-mode',
 	DeletedLocallyButChangedRemotely = 'deleted-locally-but-changed-remotely',
 	DeletedRemotelyButChangedLocally = 'deleted-remotely-but-changed-locally',
+	PathTypeConflict = 'path-type-conflict',
+	PathCaseConflict = 'path-case-conflict',
 }
 
 export type SkippedTaskReasonOptions =
 	| {
 			reason: SkipReason.FileTooLarge
 			maxSize: number
-			remoteSize: number
-			localSize?: number
-	  }
-	| {
-			reason: SkipReason.FileTooLarge
-			maxSize: number
 			remoteSize?: number
-			localSize: number
-	  }
-	| {
-			reason: SkipReason.FileTooLarge
-			maxSize: number
-			remoteSize: number
-			localSize: number
+			localSize?: number
 	  }
 	| {
 			reason: SkipReason.FolderContainsIgnoredItems
@@ -43,6 +33,13 @@ export type SkippedTaskReasonOptions =
 	  }
 	| {
 			reason: SkipReason.DeletedRemotelyButChangedLocally
+	  }
+	| {
+			reason: SkipReason.PathTypeConflict
+	  }
+	| {
+			reason: SkipReason.PathCaseConflict
+			conflictingPaths: readonly string[]
 	  }
 
 export type SkippedTaskOptions = BaseTaskOptions & SkippedTaskReasonOptions

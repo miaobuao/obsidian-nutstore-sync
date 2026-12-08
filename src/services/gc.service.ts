@@ -107,6 +107,9 @@ export async function collectBlobGarbage(
 			if (record.base?.key) {
 				usedKeys.add(record.base.key)
 			}
+			if (record.conflictBase?.key) {
+				usedKeys.add(record.conflictBase.key)
+			}
 		}
 	}
 

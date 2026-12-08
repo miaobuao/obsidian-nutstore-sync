@@ -5,6 +5,10 @@ import type {
 	ChatMetaSessionInfo,
 	ChatSessionFilePayload,
 } from '~/ai/chat/session/session-files'
+import {
+	getUnsupportedChatMetaSchemaVersion,
+	getUnsupportedChatSessionSchemaVersion,
+} from '~/ai/chat/session/session-migration'
 import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
 import type {
 	AgentExecution,
@@ -13,16 +17,14 @@ import type {
 	ChatAgentStatus,
 	ToolTiming,
 } from '~/ai/chat/types'
-import { normalizeVaultPath } from '~/utils/normalize-vault-path'
+import { isChatMetaPath, isChatSessionPath } from '../path-classifier'
 import type {
 	IntelligentMergeParams,
 	IntelligentMergeResult,
 	MergeEngine,
 } from './types'
 
-const CHAT_ROOT_DIR = '.agents/nutstore-sync'
-const CHAT_SESSIONS_PREFIX = `${CHAT_ROOT_DIR}/sessions/`
-const CHAT_META_PATH = `${CHAT_ROOT_DIR}/chat-meta.json`
+export { isChatMetaPath, isChatSessionPath }
 
 const MISSING = Symbol('missing-value')
 type Missing = typeof MISSING
@@ -32,23 +34,6 @@ const TERMINAL_AGENT_STATUSES = new Set<ChatAgentStatus>([
 	'failed',
 	'cancelled',
 ])
-
-export function isChatSessionPath(filePath: string): boolean {
-	const normalized = normalizeVaultPath(filePath.trim()).toLowerCase()
-	if (!normalized.startsWith(CHAT_SESSIONS_PREFIX)) {
-		return false
-	}
-	const fileName = normalized.slice(CHAT_SESSIONS_PREFIX.length)
-	return (
-		fileName.length > '.json'.length &&
-		!fileName.includes('/') &&
-		fileName.endsWith('.json')
-	)
-}
-
-export function isChatMetaPath(filePath: string): boolean {
-	return normalizeVaultPath(filePath.trim()).toLowerCase() === CHAT_META_PATH
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -931,16 +916,25 @@ function mergeSessionObjects(
 	return mergedLegacy as unknown as LegacyChatSession
 }
 
-function parseSessionPayload(text: string): ChatSessionFilePayload | undefined {
-	if (!text.trim()) return undefined
+type ParsedSessionResult =
+	| { kind: 'ok'; payload: ChatSessionFilePayload }
+	| { kind: 'unsupported-version'; version: number }
+	| { kind: 'invalid' }
+
+function parseSessionPayload(text: string): ParsedSessionResult {
+	if (!text.trim()) return { kind: 'invalid' }
 	try {
 		const parsed = JSON.parse(text) as unknown
-		if (!isPlainObject(parsed) || !isPlainObject(parsed.session)) {
-			return undefined
+		const futureVersion = getUnsupportedChatSessionSchemaVersion(parsed)
+		if (futureVersion !== undefined) {
+			return { kind: 'unsupported-version', version: futureVersion }
 		}
-		return parsed as unknown as ChatSessionFilePayload
+		if (!isPlainObject(parsed) || !isPlainObject(parsed.session)) {
+			return { kind: 'invalid' }
+		}
+		return { kind: 'ok', payload: parsed as unknown as ChatSessionFilePayload }
 	} catch {
-		return undefined
+		return { kind: 'invalid' }
 	}
 }
 
@@ -950,12 +944,33 @@ function mergeChatSession({
 	baseContentText,
 	hasBase = true,
 }: IntelligentMergeParams): IntelligentMergeResult {
-	const localPayload = parseSessionPayload(localContentText)
-	const remotePayload = parseSessionPayload(remoteContentText)
+	const localResult = parseSessionPayload(localContentText)
+	const remoteResult = parseSessionPayload(remoteContentText)
+
+	if (localResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported local chat session schemaVersion: ${localResult.version}`,
+		}
+	}
+	if (remoteResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported remote chat session schemaVersion: ${remoteResult.version}`,
+		}
+	}
+
+	const localPayload =
+		localResult.kind === 'ok' ? localResult.payload : undefined
+	const remotePayload =
+		remoteResult.kind === 'ok' ? remoteResult.payload : undefined
 
 	if (!localPayload && !remotePayload) {
 		return {
 			success: false,
+			conflictReason: 'invalid-syntax',
 			error: 'Invalid chat session JSON on both local and remote',
 		}
 	}
@@ -966,10 +981,11 @@ function mergeChatSession({
 		return { success: true, mergedText: localContentText }
 	}
 
-	const basePayload =
+	const baseResult =
 		hasBase && baseContentText
 			? parseSessionPayload(baseContentText)
-			: undefined
+			: ({ kind: 'invalid' } as const)
+	const basePayload = baseResult.kind === 'ok' ? baseResult.payload : undefined
 	const effectiveHasBase = hasBase && basePayload !== undefined
 
 	const localUpdatedAt = getFiniteTimestamp(localPayload.session.updatedAt)
@@ -1023,13 +1039,24 @@ function isValidChatMeta(value: unknown): value is ChatMetaFile {
 	)
 }
 
-function parseChatMeta(text: string): ChatMetaFile | undefined {
-	if (!text.trim()) return undefined
+type ParsedChatMetaResult =
+	| { kind: 'ok'; meta: ChatMetaFile }
+	| { kind: 'unsupported-version'; version: number }
+	| { kind: 'invalid' }
+
+function parseChatMeta(text: string): ParsedChatMetaResult {
+	if (!text.trim()) return { kind: 'invalid' }
 	try {
 		const parsed = JSON.parse(text) as unknown
-		return isValidChatMeta(parsed) ? parsed : undefined
+		const futureVersion = getUnsupportedChatMetaSchemaVersion(parsed)
+		if (futureVersion !== undefined) {
+			return { kind: 'unsupported-version', version: futureVersion }
+		}
+		return isValidChatMeta(parsed)
+			? { kind: 'ok', meta: parsed }
+			: { kind: 'invalid' }
 	} catch {
-		return undefined
+		return { kind: 'invalid' }
 	}
 }
 
@@ -1094,12 +1121,31 @@ function mergeChatMeta({
 	baseContentText,
 	hasBase = true,
 }: IntelligentMergeParams): IntelligentMergeResult {
-	const localMeta = parseChatMeta(localContentText)
-	const remoteMeta = parseChatMeta(remoteContentText)
+	const localResult = parseChatMeta(localContentText)
+	const remoteResult = parseChatMeta(remoteContentText)
+
+	if (localResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported local chat meta schemaVersion: ${localResult.version}`,
+		}
+	}
+	if (remoteResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported remote chat meta schemaVersion: ${remoteResult.version}`,
+		}
+	}
+
+	const localMeta = localResult.kind === 'ok' ? localResult.meta : undefined
+	const remoteMeta = remoteResult.kind === 'ok' ? remoteResult.meta : undefined
 
 	if (!localMeta && !remoteMeta) {
 		return {
 			success: false,
+			conflictReason: 'invalid-syntax',
 			error: 'Invalid chat meta JSON on both local and remote',
 		}
 	}
@@ -1110,8 +1156,11 @@ function mergeChatMeta({
 		return { success: true, mergedText: localContentText }
 	}
 
-	const baseMeta =
-		hasBase && baseContentText ? parseChatMeta(baseContentText) : undefined
+	const baseResult =
+		hasBase && baseContentText
+			? parseChatMeta(baseContentText)
+			: ({ kind: 'invalid' } as const)
+	const baseMeta = baseResult.kind === 'ok' ? baseResult.meta : undefined
 	const effectiveHasBase = hasBase && baseMeta !== undefined
 
 	const preferRemote =

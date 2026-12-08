@@ -11,7 +11,9 @@ import {
 } from '~/settings'
 import { syncRecordKV, traverseWebDAVKV } from '~/storage'
 import { SyncRecord } from '~/storage/sync-record'
-import { onSyncError } from '~/events'
+import { blobStore } from '~/storage/blob'
+import { onEndSync, onSyncError } from '~/events'
+import { collectBlobGarbage } from '~/services/gc.service'
 import { NutstoreSync, SyncStartMode } from '~/sync'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import MoveRemoteTask from '~/sync/tasks/move-remote.task'
@@ -25,7 +27,9 @@ import {
 	type GlobFilterRule,
 } from '~/utils/glob-match'
 import { getNutstoreDavEndpoint } from '~/utils/nutstore-endpoints'
-import { sha256Base64 } from '~/utils/sha256'
+import { getSyncCacheLocalPath } from '~/utils/sync-cache-file'
+import { sha256Base64, sha256Hex } from '~/utils/sha256'
+import { buildConflictCopyPath } from '~/sync/core/conflict-copy'
 import type NutstorePlugin from '~/index'
 import { obsidianRuntime } from '../obsidian-runtime'
 import { clearAllPluginStorage } from '../harness/memory-storage'
@@ -175,6 +179,7 @@ async function runSync(
 		sub.unsubscribe()
 	}
 }
+
 
 function toTextSnapshot(
 	files: Map<string, Uint8Array>,
@@ -384,6 +389,119 @@ describe('Sync engine deterministic simulation (DST)', () => {
 
 	afterEach(() => {
 		obsidianRuntime.reset()
+	})
+
+	it.each([SyncStartMode.AUTO_SYNC, SyncStartMode.MANUAL_SYNC])(
+		'converges overlapping Markdown and binary conflicts in one %s run without ping-pong',
+		async (mode) => {
+			const world = createSyncWorld()
+			const encode = (text: string) => new TextEncoder().encode(text)
+			const cases = [
+				{
+					path: '图形🎨/样式🌿.md',
+					base: encode('示例 🌱\n共同段落\n'),
+					local: encode('方形 🟩\n共同段落\n'),
+					remote: encode('圆形 🔵\n共同段落\n'),
+				},
+				{
+					path: '图形🎨/图标📘.png',
+					base: new Uint8Array([137, 80, 78, 71, 0]),
+					local: new Uint8Array([137, 80, 78, 71, 1]),
+					remote: new Uint8Array([137, 80, 78, 71, 2]),
+				},
+			]
+			for (const { path, base } of cases) world.vault.seedFile(path, base)
+			expect((await runSync(world, { mode })).completed).toBe(true)
+			world.clock.advance(2_000)
+			for (const { path, local, remote } of cases) {
+				world.vault.seedFile(path, local)
+				world.remote.seedFile(`${REMOTE_BASE_DIR}${path}`, remote)
+			}
+			world.remote.clearOps()
+			expect((await runSync(world, { mode })).completed).toBe(true)
+			const localFiles = world.vault.snapshotFiles()
+			const remoteFiles = world.remote.snapshotFiles(REMOTE_BASE_DIR)
+			await collectBlobGarbage()
+			for (const { path, base, local, remote } of cases) {
+				const copy = buildConflictCopyPath(path, await sha256Hex(local))
+				expect(localFiles.get(path)).toEqual(remote)
+				expect(remoteFiles.get(path)).toEqual(remote)
+				expect(localFiles.get(copy)).toEqual(local)
+				expect(remoteFiles.get(copy)).toEqual(local)
+				const copyRecord = await world.syncRecord.getRecord(copy)
+				expect(copyRecord).toBeDefined()
+				if (path.endsWith('.md')) {
+					const baseKey = await sha256Base64(base)
+					expect(copyRecord?.conflictBase).toEqual({
+						key: baseKey,
+						originalContentHash: await sha256Base64(remote),
+					})
+					expect(await (await blobStore.get(baseKey))?.arrayBuffer()).toEqual(
+						base.buffer,
+					)
+				} else {
+					expect(copyRecord?.conflictBase).toBeUndefined()
+				}
+				expect(world.remote.ops.filter((op) => op.op === 'get' && op.path === `${REMOTE_BASE_DIR}${path}`)).toHaveLength(1)
+			}
+			await assertRecordsHonest(world)
+			world.vault.clearMutations()
+			world.remote.clearOps()
+			expect((await runSync(world, { mode })).completed).toBe(true)
+			expect(world.vault.mutations).toEqual([])
+			expect(world.remote.mutatingOps).toEqual([])
+		},
+	)
+
+	it('reports unmergeable configuration files without touching files or their records', async () => {
+		const world = createSyncWorld()
+		world.settings.configDirSyncMode = 'all'
+		const config = world.vault.vault.configDir
+		world.settings.filterRules.rules.push({ type: 'exclude', expr: getSyncCacheLocalPath(config), options: { caseSensitive: true } })
+		const paths = [`${config}/app.json`, `${config}/plugins/图形🎨/main.js`]
+		for (const path of paths) world.vault.seedFile(path, '{"色调":"标准 🌱"}')
+		expect((await runSync(world)).completed).toBe(true)
+		const records = await world.syncRecord.getRecords()
+		for (const path of paths) {
+			applyWorldOp(world, { kind: 'localWrite', path, content: '{"色调":"暖色 🟠"' })
+			applyWorldOp(world, { kind: 'remoteWrite', path, content: '{"色调":"冷色 🔵"}' })
+		}
+		world.vault.clearMutations()
+		world.remote.clearOps()
+		const failureCounts: number[] = []
+		const subscription = onEndSync().subscribe(({ failedCount }) => failureCounts.push(failedCount))
+		try {
+			expect((await runSync(world)).completed).toBe(true)
+		} finally {
+			subscription.unsubscribe()
+		}
+		expect(failureCounts).toEqual([2])
+		expect(world.vault.mutations).toEqual([])
+		expect(world.remote.mutatingOps).toEqual([])
+		expect(await world.syncRecord.getRecords()).toEqual(records)
+	})
+
+	it('does not rely on a conflict copy that the same plan will delete', async () => {
+		const world = createSyncWorld()
+		const path = '图形🎨/样式🌿.md'
+		const localText = '方形 🟩'
+		const remoteText = '圆形 🔵'
+		const copy = buildConflictCopyPath(path, await sha256Hex(new TextEncoder().encode(localText)))
+		world.vault.seedFile(path, '示例 🌱')
+		world.vault.seedFile(copy, localText)
+		expect((await runSync(world)).completed).toBe(true)
+		const originalRecord = await world.syncRecord.getRecord(path)
+		applyWorldOp(world, { kind: 'localDelete', path: copy })
+		applyWorldOp(world, { kind: 'localWrite', path, content: localText })
+		applyWorldOp(world, { kind: 'remoteWrite', path, content: remoteText })
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(path)).toBe(localText)
+		expect(world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${copy}`)).toBeUndefined()
+		expect(await world.syncRecord.getRecord(path)).toEqual(originalRecord)
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(path)).toBe(remoteText)
+		expect(world.vault.readTextDirect(copy)).toBe(localText)
+		await assertRecordsHonest(world)
 	})
 
 	it('converges, stays idempotent, and keeps records honest across randomized multi-round TwoWay histories', async () => {
@@ -911,8 +1029,8 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		const mergeAbs = `${REMOTE_BASE_DIR}${mergePath}`
 		const protectAbs = `${REMOTE_BASE_DIR}${protectPath}`
 
-		const baseMerge = 'line-1\nline-AAAA\n'
-		const remoteSameStatB = 'line-1\nline-BBBB\n'
+		const baseMerge = 'line-1\nshared-mid\nline-AAAA\n'
+		const remoteSameStatB = 'line-1\nshared-mid\nline-BBBB\n'
 		const baseProtect = 'protect-AAAA-01'
 		const remoteProtectB = 'protect-BBBB-01'
 
@@ -953,7 +1071,7 @@ describe('Sync engine deterministic simulation (DST)', () => {
 
 		// 2. Local edit against unverified remote merges instead of blindly overwriting B
 		world.clock.advance(2_000)
-		world.vault.seedFile(mergePath, 'line-1-local-🌿\nline-AAAA\n')
+		world.vault.seedFile(mergePath, 'line-1-local-🌿\nshared-mid\nline-AAAA\n')
 
 		// 3. Local delete against unverified remote restores B instead of deleting remote B
 		world.vault.removeDirect(protectPath, false)
@@ -962,10 +1080,10 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		expect(divergeRun.completed).toBe(true)
 
 		expect(world.vault.readTextDirect(mergePath)).toBe(
-			'line-1-local-🌿\nline-BBBB\n',
+			'line-1-local-🌿\nshared-mid\nline-BBBB\n',
 		)
 		expect(decoder.decode(world.remote.readBytesDirect(mergeAbs)!)).toBe(
-			'line-1-local-🌿\nline-BBBB\n',
+			'line-1-local-🌿\nshared-mid\nline-BBBB\n',
 		)
 		expect(world.vault.readTextDirect(protectPath)).toBe(remoteProtectB)
 		expect(decoder.decode(world.remote.readBytesDirect(protectAbs)!)).toBe(
@@ -1151,11 +1269,21 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		// 1. Local-winning merge (`mergedText === localText`) with concurrent same-length local edit
 		const localWinsRel = 'notes/合并保留本地 & 100% 🌱.md'
 		const localWinsAbs = `${REMOTE_BASE_DIR}${localWinsRel}`
-		world.vault.seedFile(localWinsRel, 'line-a\n')
+		world.vault.seedFile(localWinsRel, 'line-a\nline-b\n')
 		expect((await runSync(world)).completed).toBe(true)
 
 		world.clock.advance(2_000)
-		world.remote.seedFile(localWinsAbs, 'line-a\nline-b\n')
+		// Remote carries a UTF-8 BOM over identical baseline text (changes remote ETag/size),
+		// while local edits line-b -> local-wins clean 3-way merge.
+		world.remote.seedFile(
+			localWinsAbs,
+			new Uint8Array([
+				0xef,
+				0xbb,
+				0xbf,
+				...new TextEncoder().encode('line-a\nline-b\n'),
+			]),
+		)
 		world.vault.seedFile(localWinsRel, 'line-a\nline-b\nline-c\n')
 
 		let mutatedLocalMidMerge = false
@@ -1188,11 +1316,20 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		const bomRel = 'notes/bom-文档 📘.md'
 		const bomAbs = `${REMOTE_BASE_DIR}${bomRel}`
 		world.clock.advance(2_000)
-		world.vault.seedFile(bomRel, 'line-a\n')
+		world.vault.seedFile(bomRel, 'line-a\nline-b\n')
 		expect((await runSync(world)).completed).toBe(true)
 
 		world.clock.advance(2_000)
-		world.vault.seedFile(bomRel, 'line-a\nline-b\n')
+		// Local rewrites with a UTF-8 BOM (decoded text equals base -> remote wins cleanly)
+		world.vault.seedFile(
+			bomRel,
+			new Uint8Array([
+				0xef,
+				0xbb,
+				0xbf,
+				...new TextEncoder().encode('line-a\nline-b\n'),
+			]),
+		)
 		const bomRemoteBytes = new Uint8Array([
 			0xef,
 			0xbb,
@@ -1355,15 +1492,24 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			conflictStrategy: ConflictStrategy.NoConflictMerge,
 		})
 
-		// 1. Remote-wins merge where user appends a new local paragraph during remote GET
+		// 1. Remote-wins merge where user prepends a new local paragraph during remote GET
 		const remoteWinsRel = 'notes/下载期本地编辑 🌱.md'
 		const remoteWinsAbs = `${REMOTE_BASE_DIR}${remoteWinsRel}`
-		world.vault.seedFile(remoteWinsRel, 'line-1\nline-2\n')
+		world.vault.seedFile(remoteWinsRel, 'line-1\nline-2\nline-3\n')
 		expect((await runSync(world)).completed).toBe(true)
 
 		world.clock.advance(2_000)
-		// Local adds line-3, remote supersedes with line-3 + line-4 (initially remote-wins)
-		world.vault.seedFile(remoteWinsRel, 'line-1\nline-2\nline-3\n')
+		// Local rewrites with UTF-8 BOM over identical baseline text (initially remote-wins),
+		// while remote appends line-4-remote.
+		world.vault.seedFile(
+			remoteWinsRel,
+			new Uint8Array([
+				0xef,
+				0xbb,
+				0xbf,
+				...new TextEncoder().encode('line-1\nline-2\nline-3\n'),
+			]),
+		)
 		world.remote.seedFile(
 			remoteWinsAbs,
 			'line-1\nline-2\nline-3\nline-4-remote\n',
@@ -1404,7 +1550,7 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		const localBomRel = 'notes/本地BOM胜出 📘.md'
 		const localBomAbs = `${REMOTE_BASE_DIR}${localBomRel}`
 		world.clock.advance(2_000)
-		world.vault.seedFile(localBomRel, 'alpha\n')
+		world.vault.seedFile(localBomRel, 'alpha\nbeta\n')
 		expect((await runSync(world)).completed).toBe(true)
 
 		world.clock.advance(2_000)
@@ -1415,7 +1561,15 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			...new TextEncoder().encode('alpha\nbeta\ngamma-本地 🌟\n'),
 		])
 		world.vault.seedFile(localBomRel, bomLocalBytes)
-		world.remote.seedFile(localBomAbs, 'alpha\nbeta\n')
+		world.remote.seedFile(
+			localBomAbs,
+			new Uint8Array([
+				0xef,
+				0xbb,
+				0xbf,
+				...new TextEncoder().encode('alpha\nbeta\n'),
+			]),
+		)
 
 		expect((await runSync(world)).completed).toBe(true)
 		expect(world.remote.readBytesDirect(localBomAbs)).toEqual(bomLocalBytes)

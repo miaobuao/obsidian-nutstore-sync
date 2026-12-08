@@ -1,11 +1,20 @@
 import { parse as bytesParse } from 'bytes-iec'
-import type { StatModel } from '~/model/stat.model'
+import {
+	exceedsMaxFileSize,
+	hasKnownFileSize,
+	type StatModel,
+} from '~/model/stat.model'
 import { isPluginSelfPath } from '~/utils/config-dir-rules'
+import { isSub } from '~/utils/is-sub'
 import remotePathToAbsolute from '~/utils/remote-path-to-absolute'
 import { remotePathToLocalPath } from '~/utils/remote-path-to-local-path'
 import { hasFolderContentChanged } from '../core/has-folder-content-changed'
 import { areLooseEqualFiles } from '../core/loose-equality'
 import { getFileChanges, hasFileMetadataChanged } from '../core/file-changes'
+import {
+	analyzePathCollisions,
+	appendCollisionSkipTasks,
+} from '../core/path-collisions'
 import {
 	collectWalkPaths,
 	shouldCreateCleanRecordTask,
@@ -15,6 +24,7 @@ import { BaseTask } from '../tasks/task.interface'
 import {
 	getIgnoredPathsInFolder,
 	hasIgnoredInFolder,
+	hasOversizedFileInFolder,
 } from '../utils/has-ignored-in-folder'
 import BaseSyncDecider from './base.decider'
 import { SyncDecisionInput } from './sync-decision.interface'
@@ -75,15 +85,51 @@ export async function receiveOnlyDecider(
 		remoteStatsFiltered.map((item) => [item.path, item]),
 	)
 	const mixedPath = new Set([...localStatsMap.keys(), ...remoteStatsMap.keys()])
+	const collisions = analyzePathCollisions({
+		localStats: localStatsFiltered,
+		remoteStats: remoteStatsFiltered,
+		allowTypeReplacement: mode.revertLocalChanges,
+	})
+
+	const blockedReplacementRoots = new Set<string>()
+	if (mode.revertLocalChanges) {
+		for (const [path, local] of localStatsMap) {
+			const remote = remoteStatsMap.get(path)
+			if (!remote || local.isDir === remote.isDir || collisions.isBlocked(path)) {
+				continue
+			}
+			const blocked =
+				collisions.coversBlocked(path) ||
+				(local.isDir
+					? (!remote.isDir && exceedsMaxFileSize(remote, maxFileSize)) ||
+						hasOversizedFileInFolder(
+							local.path,
+							localStatsFiltered,
+							maxFileSize,
+						) ||
+						hasIgnoredInFolder(local.path, localStats)
+					: exceedsMaxFileSize(local, maxFileSize))
+			if (blocked) {
+				blockedReplacementRoots.add(path)
+			}
+		}
+	}
+	const isBlockedReplacementDescendant = (p: string) => {
+		for (const root of blockedReplacementRoots) {
+			if (isSub(root, p)) return true
+		}
+		return false
+	}
 
 	const tasks: BaseTask[] = []
+	appendCollisionSkipTasks(collisions, input, tasks)
 	const removeLocalFolderTasks: BaseTask[] = []
 	const mkdirLocalTasks: BaseTask[] = []
 
 	const pullRemoteFile = (
 		p: string,
 		remote: Extract<StatModel, { isDir: false }>,
-		localSize?: number,
+		local?: Extract<StatModel, { isDir: false }>,
 	): boolean => {
 		const taskOptions = {
 			remotePath: p,
@@ -91,16 +137,16 @@ export async function receiveOnlyDecider(
 			remoteBaseDir,
 		}
 		if (
-			remote.size > maxFileSize ||
-			(localSize !== undefined && localSize > maxFileSize)
+			exceedsMaxFileSize(remote, maxFileSize) ||
+			(local !== undefined && exceedsMaxFileSize(local, maxFileSize))
 		) {
 			tasks.push(
 				taskFactory.createSkippedTask({
 					...taskOptions,
 					reason: SkipReason.FileTooLarge,
 					maxSize: maxFileSize,
-					remoteSize: remote.size,
-					...(localSize === undefined ? {} : { localSize }),
+					...(hasKnownFileSize(remote) ? { remoteSize: remote.size } : {}),
+					...(local !== undefined ? { localSize: local.size } : {}),
 				}),
 			)
 			return false
@@ -108,7 +154,7 @@ export async function receiveOnlyDecider(
 		tasks.push(
 			taskFactory.createPullTask({
 				...taskOptions,
-				remoteSize: remote.size,
+				remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
 				expectedRemoteStat: remote,
 				mobileAppDownloadFileChunkSize: settings.mobileAppDownloadFileChunkSize,
 			}),
@@ -116,19 +162,22 @@ export async function receiveOnlyDecider(
 		return true
 	}
 
-	const removeLocalFile = (p: string, localSize: number): boolean => {
+	const removeLocalFile = (
+		p: string,
+		local: Extract<StatModel, { isDir: false }>,
+	): boolean => {
 		const taskOptions = {
 			remotePath: p,
 			localPath: p,
 			remoteBaseDir,
 		}
-		if (localSize > maxFileSize) {
+		if (exceedsMaxFileSize(local, maxFileSize)) {
 			tasks.push(
 				taskFactory.createSkippedTask({
 					...taskOptions,
 					reason: SkipReason.FileTooLarge,
 					maxSize: maxFileSize,
-					localSize,
+					localSize: local.size,
 				}),
 			)
 			return false
@@ -139,6 +188,9 @@ export async function receiveOnlyDecider(
 
 	// * sync files
 	for (const p of mixedPath) {
+		if (collisions.isBlocked(p) || isBlockedReplacementDescendant(p)) {
+			continue
+		}
 		const remote = remoteStatsMap.get(p)
 		const local = localStatsMap.get(p)
 		const record = syncRecords.get(p)
@@ -169,7 +221,7 @@ export async function receiveOnlyDecider(
 					localPath: p,
 					remotePath: remotePathToAbsolute(remoteBaseDir, p),
 				})
-				pullRemoteFile(p, remote, local.size)
+				pullRemoteFile(p, remote, local)
 				continue
 			}
 			const { localChanged, remoteStatus, remoteChanged } =
@@ -181,7 +233,7 @@ export async function receiveOnlyDecider(
 						localPath: p,
 						remotePath: remotePathToAbsolute(remoteBaseDir, p),
 					})
-					pullRemoteFile(p, remote, local.size)
+					pullRemoteFile(p, remote, local)
 				} else if (!mode.revertLocalChanges && localChanged) {
 					logger.debug({
 						reason: 'preserve local change until revert',
@@ -200,7 +252,7 @@ export async function receiveOnlyDecider(
 					localPath: p,
 					remotePath: remotePathToAbsolute(remoteBaseDir, p),
 				})
-				pullRemoteFile(p, remote, local.size)
+				pullRemoteFile(p, remote, local)
 			} else if (localChanged && remoteChanged && !mode.revertLocalChanges) {
 				logger.debug({
 					reason: 'both local and remote changed — skip',
@@ -259,7 +311,7 @@ export async function receiveOnlyDecider(
 					localPath: p,
 					remotePath: remotePathToAbsolute(remoteBaseDir, p),
 				})
-				removeLocalFile(p, local.size)
+				removeLocalFile(p, local)
 				continue
 			}
 			if (!record) {
@@ -277,7 +329,7 @@ export async function receiveOnlyDecider(
 					localPath: p,
 					remotePath: remotePathToAbsolute(remoteBaseDir, p),
 				})
-				removeLocalFile(p, local.size)
+				removeLocalFile(p, local)
 			} else {
 				logger.debug({
 					reason:
@@ -300,6 +352,9 @@ export async function receiveOnlyDecider(
 	const localAllPaths = collectWalkPaths(localStats)
 	const remoteAllPaths = collectWalkPaths(remoteStats)
 	for (const [recordPath] of syncRecords) {
+		if (collisions.isBlocked(recordPath)) {
+			continue
+		}
 		if (
 			shouldCreateCleanRecordTask(recordPath, localAllPaths, remoteAllPaths)
 		) {
@@ -319,11 +374,30 @@ export async function receiveOnlyDecider(
 			continue
 		}
 		const localPath = remotePathToLocalPath(remoteBaseDir, remote.path)
+		if (collisions.isBlocked(localPath)) {
+			continue
+		}
 		const local = localStatsMap.get(localPath)
 
 		if (local) {
 			if (!local.isDir) {
 				if (mode.revertLocalChanges) {
+					if (collisions.coversBlocked(localPath)) {
+						continue
+					}
+					if (exceedsMaxFileSize(local, maxFileSize)) {
+						tasks.push(
+							taskFactory.createSkippedTask({
+								localPath,
+								remotePath: remote.path,
+								remoteBaseDir,
+								reason: SkipReason.FileTooLarge,
+								maxSize: maxFileSize,
+								localSize: local.size,
+							}),
+						)
+						continue
+					}
 					logger.debug({
 						reason: 'replace local file with remote folder',
 						remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
@@ -345,9 +419,7 @@ export async function receiveOnlyDecider(
 					)
 					continue
 				}
-				throw new Error(
-					`Folder conflict: remote path ${remote.path} is a folder but local path ${localPath} is a file`,
-				)
+				continue
 			}
 		} else {
 			const folderRecord = syncRecords.get(localPath)
@@ -379,9 +451,18 @@ export async function receiveOnlyDecider(
 		if (!local.isDir) {
 			continue
 		}
+		if (collisions.isBlocked(local.path)) {
+			continue
+		}
 		const remote = remoteStatsMap.get(local.path)
 
 		if (!remote) {
+			if (
+				collisions.coversBlocked(local.path) ||
+				hasOversizedFileInFolder(local.path, localStatsFiltered, maxFileSize)
+			) {
+				continue
+			}
 			// Prevent the plugin from deleting its own folder when the remote
 			// vault does not have the plugin installed.
 			if (isPluginSelfPath(local.path, settings.configDir)) {
@@ -494,6 +575,16 @@ export async function receiveOnlyDecider(
 		} else {
 			if (!remote.isDir) {
 				if (mode.revertLocalChanges) {
+					if (
+						collisions.coversBlocked(local.path) ||
+						hasOversizedFileInFolder(
+							local.path,
+							localStatsFiltered,
+							maxFileSize,
+						)
+					) {
+						continue
+					}
 					if (hasIgnoredInFolder(local.path, localStats)) {
 						const ignoredPaths = getIgnoredPathsInFolder(local.path, localStats)
 						logger.debug({
@@ -530,9 +621,7 @@ export async function receiveOnlyDecider(
 					}
 					continue
 				}
-				throw new Error(
-					`Folder conflict: local path ${local.path} is a folder but remote path ${remote.path} is a file`,
-				)
+				continue
 			}
 		}
 	}

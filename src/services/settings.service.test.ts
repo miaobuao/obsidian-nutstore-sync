@@ -4,6 +4,8 @@ import type { NutstoreLocalSettings } from '~/settings'
 import { ChatboxLocation, SessionAppOpenMode } from '~/settings'
 import { ModuleState } from '~/modules/lifecycle'
 import SettingsService from './settings.service'
+import { parseSettingsWhitelistJson } from '~/ai/tools/settings-whitelist'
+import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 
 vi.mock('~/i18n', () => ({ default: { t: (key: string) => key } }))
 
@@ -35,6 +37,22 @@ function fixture(data: unknown, local?: unknown) {
 
 const readLocal = (files: Map<string, string>) =>
 	JSON.parse(files.get(LOCAL_PATH)!) as NutstoreLocalSettings
+
+it('loads the legacy diff3 strategy as safe merge', async () => {
+	const { plugin, service } = fixture({
+		conflictStrategy: 'diff3',
+		remoteDir: '样式/示例🌿',
+	})
+	await service.loadSettings()
+	expect(plugin.settings.conflictStrategy).toBe(
+		ConflictStrategy.NoConflictMerge,
+	)
+	expect(plugin.settings.remoteDir).toBe('样式/示例🌿')
+	expect(
+		parseSettingsWhitelistJson(JSON.stringify({ conflictStrategy: 'diff3' }))
+			.ok,
+	).toBe(false)
+})
 
 describe('device-local Chatbox location', () => {
 	it.each([undefined, 'sidebar', 'Neutral / 中性 🌱', null])(

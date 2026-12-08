@@ -1,7 +1,7 @@
 import type { Vault } from 'obsidian'
 import { isAbsolute, join } from 'path-browserify'
 import { WebDAVClient } from 'webdav'
-import type { StatModel } from '~/model/stat.model'
+import type { SyncRecordModel } from '~/model/sync-record.model'
 import { SyncRecord } from '~/storage/sync-record'
 import type { SyncLogger } from '~/sync/log'
 import { MaybePromise } from '~/utils/types'
@@ -22,14 +22,11 @@ export interface BaseTaskOptions {
  * versions actually transferred and verified during execution.
  */
 export type SyncReceipt =
-	| {
+	| (SyncRecordModel & {
 			kind: 'synced'
-			local: StatModel
-			remote: StatModel
-			contentHash?: string
-			base?: { key: string }
 			movedFromLocalPath?: string
-	  }
+	  })
+	| { kind: 'conflict-copy'; original: SyncRecordModel; copy: SyncRecordModel }
 	| {
 			kind: 'deleted'
 			recursive?: boolean

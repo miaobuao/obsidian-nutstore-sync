@@ -24,28 +24,34 @@ export interface ConfigDirFilterRuleInput {
 	rules: GlobFilterRule[]
 }
 
+export const CONFLICT_STAGING_GLOB = '**/*.nutstore-sync-*.download'
+
 const CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES = [
 	'plugins/**/node_modules',
 	'plugins/**/.git',
 	'plugins/**/.pnpm-store',
 	'plugins/nutstore-sync/data.local.json',
+	'plugins/nutstore-sync/main.js',
+	'plugins/nutstore-sync/manifest.json',
+	'plugins/nutstore-sync/styles.css',
 	`${REMOTE_SYNC_CACHE_DIR}/${REMOTE_SYNC_CACHE_FILENAME}`,
 	'workspace',
 	'workspace.json',
+	'workspace-mobile.json',
 ] as const
 
-function makeCaseSensitiveRule(
+function makeSystemExclusionRule(
 	expr: string,
 	type: 'include' | 'exclude' = 'exclude',
 ): GlobFilterRule {
-	return { expr, options: { caseSensitive: true }, type }
+	return { expr, options: { caseSensitive: false }, type }
 }
 
 export function getConfigDirSystemTraversalRules(
 	configDir: string,
 ): GlobMatchOptions[] {
 	return CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.map((suffix) =>
-		makeCaseSensitiveRule(`${configDir}/${suffix}`),
+		makeSystemExclusionRule(`${configDir}/${suffix}`),
 	)
 }
 
@@ -53,8 +59,8 @@ export function getConfigDirSystemFilterRules(
 	configDir: string,
 ): GlobFilterRule[] {
 	return CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.flatMap((suffix) => [
-		makeCaseSensitiveRule(`${configDir}/${suffix}`),
-		makeCaseSensitiveRule(`${configDir}/${suffix}/**`),
+		makeSystemExclusionRule(`${configDir}/${suffix}`),
+		makeSystemExclusionRule(`${configDir}/${suffix}/**`),
 	])
 }
 
@@ -142,7 +148,10 @@ export function computeEffectiveFilterRulesFromParts(
 	// mode === 'all': no additional rules — configDir traversed freely
 
 	// System hard-exclusions come last so they always win (highest priority).
-	rules.push(...getConfigDirSystemFilterRules(configDir))
+	rules.push(
+		makeSystemExclusionRule(CONFLICT_STAGING_GLOB),
+		...getConfigDirSystemFilterRules(configDir),
+	)
 
 	return {
 		rules,
@@ -161,8 +170,12 @@ export function computeEffectiveFilterRulesFromParts(
  * self-deletion.
  */
 export function isPluginSelfPath(path: string, configDir: string): boolean {
-	const pluginDir = `${configDir}/plugins/nutstore-sync`
-	return path === pluginDir || path.startsWith(`${pluginDir}/`)
+	const normalizedPath = path.replace(/^\/+|\/+$/g, '').toLowerCase()
+	const normalizedConfig = configDir.replace(/^\/+|\/+$/g, '').toLowerCase()
+	const pluginDir = `${normalizedConfig}/plugins/nutstore-sync`
+	return (
+		normalizedPath === pluginDir || normalizedPath.startsWith(`${pluginDir}/`)
+	)
 }
 
 /**

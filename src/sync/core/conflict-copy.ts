@@ -1,0 +1,169 @@
+import type { Vault } from 'obsidian'
+import { toUint8Array } from 'js-base64'
+import { basename, dirname, extname, join, normalize } from 'path-browserify'
+import { v4 as uuid } from 'uuid'
+import type { WebDAVClient } from 'webdav'
+import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
+import type { SyncRecordModel } from '~/model/sync-record.model'
+import { arrayBufferEquals } from '~/utils/array-buffer-equals'
+import { fetchRemoteFileBytes, uploadRemoteFile } from '~/utils/chunked-download'
+import { emitLocalPathChanged, isAdapterPath, writeLocalBinary } from '~/utils/local-vault-io'
+import { extractHttpStatus } from '~/utils/nutstore-dav-error'
+import { sha256Hex } from '~/utils/sha256'
+import { statMatchingLocalFile, statVaultItem } from '~/utils/stat-vault-item'
+import { statWebDAVItem } from '~/utils/stat-webdav-item'
+import { computeBufferDigest } from '../utils/file-digest'
+import { getPathCollisionKey } from './path-collisions'
+import { allowsConflictCopy } from './path-classifier'
+
+const COPY_HASH_LENGTH = 8
+const COPY_SUFFIX_PATTERN = `\\.conflict-([0-9a-f]{${COPY_HASH_LENGTH}})`
+const COPY_SUFFIX = new RegExp(`(?:${COPY_SUFFIX_PATTERN})+$`, 'i')
+
+export interface ParsedConflictCopyPath {
+	originalPath: string
+	hash: string
+}
+
+function splitCopyName(path: string) {
+	const name = basename(path)
+	const extension = COPY_SUFFIX.test(name) ? '' : extname(name)
+	return { stem: name.slice(0, name.length - extension.length), extension }
+}
+
+export function buildConflictCopyPath(originalPath: string, contentHashHex: string): string {
+	const { stem, extension } = splitCopyName(originalPath)
+	const suffix = `.conflict-${contentHashHex.slice(0, COPY_HASH_LENGTH).toLowerCase()}`
+	return join(dirname(originalPath), `${stem.replace(COPY_SUFFIX, '')}${suffix}${extension}`)
+}
+
+export function parseConflictCopyPath(path: string): ParsedConflictCopyPath | null {
+	const { stem, extension } = splitCopyName(path)
+	const suffixMatch = COPY_SUFFIX.exec(stem)
+	if (!suffixMatch) return null
+	const originalStem = stem.slice(0, suffixMatch.index)
+	if (!originalStem) return null
+	const dir = dirname(path)
+	const originalName = `${originalStem}${extension}`
+	const originalPath = dir === '.' || dir === '' ? originalName : join(dir, originalName)
+	return { originalPath, hash: suffixMatch[1].toLowerCase() }
+}
+
+export function isConflictCopyPath(path: string): boolean {
+	return parseConflictCopyPath(path) !== null
+}
+
+export function matchesConflictCopyHash(
+	pathHash: string,
+	contentHash: string,
+): boolean {
+	const prefix = toUint8Array(contentHash).subarray(0, COPY_HASH_LENGTH / 2)
+	const hex = Array.from(prefix, (byte) => byte.toString(16).padStart(2, '0'))
+	return hex.join('') === pathHash
+}
+
+type FileStat = Extract<StatModel, { isDir: false }>
+
+function matchesCopy(stat: StatModel, size: number, etag?: string | null): stat is FileStat & { etag: string } {
+	return !stat.isDir && !!stat.etag && (!etag || stat.etag === etag) && hasKnownFileSize(stat) && stat.size === size
+}
+
+async function publishRemoteCopy(webdav: WebDAVClient, path: string, staging: string, bytes: ArrayBuffer) {
+	let moved = false
+	try {
+		const uploaded = await uploadRemoteFile({ webdav, remotePath: staging, content: bytes })
+		const staged = await statWebDAVItem(webdav, staging)
+		if (!matchesCopy(staged, bytes.byteLength, uploaded.etag))
+			throw new Error(`Could not verify staged conflict copy: ${path}`)
+		try {
+			await webdav.moveFile(staging, path, { overwrite: false })
+			moved = true
+		} catch (error) {
+			if (extractHttpStatus(error) !== 409) throw error
+			const existing = await statWebDAVItem(webdav, path)
+			if (!matchesCopy(existing, bytes.byteLength)) throw error
+			const fetched = await fetchRemoteFileBytes({
+				webdav, remotePath: path, remoteSize: existing.size, expectedEtag: existing.etag,
+			})
+			if (!arrayBufferEquals(fetched.bytes, bytes)) throw error
+			return existing
+		}
+		return staged
+	} finally {
+		if (!moved)
+			await webdav.deleteFile(staging).catch((error: unknown) => {
+				if (extractHttpStatus(error) !== 404) throw error
+			})
+	}
+}
+
+export async function publishSafeConflictCopy(
+	{ vault, webdav }: { vault: Vault; webdav: WebDAVClient },
+	{ localStat, remoteStat, localBuffer, remoteBuffer }: {
+		localStat: FileStat
+		remoteStat: FileStat
+		localBuffer: ArrayBuffer
+		remoteBuffer: ArrayBuffer
+	},
+	allowsCopyPath: (path: string) => boolean = () => true,
+): Promise<{ original: SyncRecordModel; copy: SyncRecordModel }> {
+	const { path: localPath, mtime } = localStat
+	const { path: remotePath, etag } = remoteStat
+	if (!allowsConflictCopy(normalize(localPath), vault.configDir))
+		throw new Error(`Conflict copies are not available for ${localPath}`)
+	if (!etag) throw new Error(`Cannot verify remote conflict snapshot: ${remotePath}`)
+	const copyPath = buildConflictCopyPath(localPath, await sha256Hex(localBuffer))
+	const copyKey = getPathCollisionKey(copyPath)
+	if (!allowsCopyPath(copyPath) || copyKey === getPathCollisionKey(localPath))
+		throw new Error(`Conflict copy path is unavailable: ${copyPath}`)
+	const directory = dirname(copyPath)
+	const { files, folders } = await vault.adapter.list(directory === '.' ? '' : directory)
+	if ([...files, ...folders].some((path) => path !== copyPath && getPathCollisionKey(path) === copyKey))
+		throw new Error(`Conflict copy path is occupied: ${copyPath}`)
+	const suffix = `.nutstore-sync-${uuid()}.download`
+	const existingCopy = await statVaultItem(vault, copyPath)
+	if (localStat.size !== localBuffer.byteLength || !(await statMatchingLocalFile(vault, localPath, localBuffer, mtime)))
+		throw new Error(`Local conflict snapshot changed: ${localPath}`)
+	if (!existingCopy) {
+		if (isAdapterPath(vault, copyPath)) {
+			const staging = `${copyPath}${suffix}`
+			try {
+				await vault.adapter.writeBinary(staging, localBuffer)
+				await vault.adapter.rename(staging, copyPath)
+			} finally {
+				if (await vault.adapter.exists(staging)) await vault.adapter.remove(staging)
+			}
+		} else await vault.createBinary(copyPath, localBuffer)
+		emitLocalPathChanged(copyPath)
+	}
+	if (!(await statMatchingLocalFile(vault, copyPath, localBuffer)))
+		throw new Error(`Conflict copy path is occupied: ${copyPath}`)
+	const remoteCopyPath = join(dirname(remotePath), basename(copyPath))
+	const published = await publishRemoteCopy(webdav, remoteCopyPath, `${remoteCopyPath}${suffix}`, localBuffer)
+	const currentCopy = await statWebDAVItem(webdav, remoteCopyPath)
+	const currentOriginal = await statWebDAVItem(webdav, remotePath)
+	const localCopy = await statMatchingLocalFile(vault, copyPath, localBuffer)
+	if (!matchesCopy(currentCopy, localBuffer.byteLength, published.etag) || !localCopy)
+		throw new Error(`Conflict copy changed: ${copyPath}`)
+	if (
+		currentOriginal.isDir || currentOriginal.etag !== etag ||
+		(hasKnownFileSize(currentOriginal) && currentOriginal.size !== remoteBuffer.byteLength) ||
+		!(await statMatchingLocalFile(vault, localPath, localBuffer, mtime))
+	)
+		throw new Error(`Conflict snapshot changed: ${localPath}`)
+	await writeLocalBinary(vault, localPath, remoteBuffer)
+	const local = await statMatchingLocalFile(vault, localPath, remoteBuffer)
+	if (!local) throw new Error(`Could not verify conflict resolution: ${localPath}`)
+	const record = async (local: FileStat, remote: FileStat, bytes: ArrayBuffer): Promise<SyncRecordModel> => {
+		const { sizeUnknown: _, ...verified } = remote
+		return {
+			local,
+			remote: { ...verified, path: local.path, basename: local.basename, size: bytes.byteLength },
+			...(await computeBufferDigest(bytes, local.path, { configDir: vault.configDir })),
+		}
+	}
+	return {
+		original: await record(local, currentOriginal, remoteBuffer),
+		copy: await record(localCopy, currentCopy, localBuffer),
+	}
+}

@@ -88,7 +88,13 @@ export default abstract class BaseSyncDecider {
 			createMoveRemoteTask: (options: MoveRemoteTaskOptionsInput) =>
 				new MoveRemoteTask({ ...commonTaskOptions, ...options }),
 			createConflictResolveTask: (options: ConflictTaskOptions) =>
-				new ConflictResolveTask({ ...commonTaskOptions, ...options }),
+				new ConflictResolveTask({
+					...commonTaskOptions,
+					...options,
+					allowsCopyPath: (path) =>
+						scope.allows(path, { subtree: true }) &&
+						(options.allowsCopyPath?.(path) ?? true),
+				}),
 			createNoopTask: (options: NoopTaskOptions) =>
 				new NoopTask({ ...commonTaskOptions, ...options }),
 			createRemoveLocalTask: (options: TaskOptions) =>

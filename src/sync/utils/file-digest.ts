@@ -4,20 +4,23 @@ import {
 	LARGE_HASH_SERIALIZE_BYTES,
 } from '~/model/sync-record.model'
 import { blobStore } from '~/storage/blob'
-import { isMergeablePath } from '~/sync/utils/is-mergeable-path'
+import { shouldStoreBase } from '~/sync/core/path-classifier'
 import { AsyncMutex } from '~/utils/async-lock'
 import { sha256Base64 } from '~/utils/sha256'
 
 /**
  * Computes the persisted `contentHash` (and conflict-merge `base` blob for
- * mergeable text paths) directly from already-transferred file bytes.
+ * mergeable paths identified by `classifyPath`) directly from already-transferred file bytes.
  */
 export async function computeBufferDigest(
 	buffer: ArrayBuffer,
 	localPath: string,
-	largeFileHashMutex?: AsyncMutex,
+	options?: {
+		configDir?: string
+		largeFileHashMutex?: AsyncMutex
+	},
 ): Promise<{ base?: { key: string }; contentHash?: string }> {
-	const storeBase = isMergeablePath(localPath)
+	const storeBase = shouldStoreBase(localPath, options?.configDir)
 	const shouldHash =
 		storeBase || buffer.byteLength <= getMaxHashBytes(Platform.isMobile)
 	if (!shouldHash) {
@@ -30,7 +33,8 @@ export async function computeBufferDigest(
 		}
 		return { contentHash: await sha256Base64(buffer) }
 	}
-	return largeFileHashMutex && buffer.byteLength >= LARGE_HASH_SERIALIZE_BYTES
-		? await largeFileHashMutex.runExclusive(run)
+	return options?.largeFileHashMutex &&
+		buffer.byteLength >= LARGE_HASH_SERIALIZE_BYTES
+		? await options.largeFileHashMutex.runExclusive(run)
 		: await run()
 }

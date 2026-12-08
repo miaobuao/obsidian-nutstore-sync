@@ -19,6 +19,10 @@ export interface SyncRecordModel {
 	base?: {
 		key: string
 	}
+	conflictBase?: {
+		key: string
+		originalContentHash: string
+	}
 	/** SHA-256 base64 digest of file bytes, stored for both text and binary files. */
 	contentHash?: string
 }

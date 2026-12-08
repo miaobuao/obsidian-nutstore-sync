@@ -1,4 +1,9 @@
 import { parse as bytesParse } from 'bytes-iec'
+import {
+	exceedsMaxFileSize,
+	hasKnownFileSize,
+	type StatModel,
+} from '~/model/stat.model'
 import { hasInvalidChar } from '~/utils/has-invalid-char'
 import { isPluginSelfPath } from '~/utils/config-dir-rules'
 import remotePathToAbsolute from '~/utils/remote-path-to-absolute'
@@ -16,14 +21,21 @@ import {
 	hasFileMetadataChanged,
 } from '../core/file-changes'
 import {
+	analyzePathCollisions,
+	appendCollisionSkipTasks,
+	getPathCollisionKey,
+} from '../core/path-collisions'
+import {
 	collectWalkPaths,
 	shouldCreateCleanRecordTask,
 } from '../core/record-cleanup'
 import { SkipReason } from '../tasks/skipped.task'
 import { BaseTask } from '../tasks/task.interface'
+import NoopTask from '../tasks/noop.task'
 import {
 	getIgnoredPathsInFolder,
 	hasIgnoredInFolder,
+	hasOversizedFileInFolder,
 } from '../utils/has-ignored-in-folder'
 import BaseSyncDecider from './base.decider'
 import { SyncDecisionInput } from './sync-decision.interface'
@@ -68,8 +80,32 @@ export async function twoWayDecider(
 		remoteStatsFiltered.map((item) => [item.path, item]),
 	)
 	const mixedPath = new Set([...localStatsMap.keys(), ...remoteStatsMap.keys()])
+	const collisions = analyzePathCollisions({
+		localStats: localStatsFiltered,
+		remoteStats: remoteStatsFiltered,
+		allowTypeReplacement: false,
+	})
 
 	const tasks: BaseTask[] = []
+	let plannedTargets: Set<string> | undefined
+	let remoteSpellings: Map<string, string | null> | undefined
+	const allowsCopyPath = (path: string) => {
+		plannedTargets ??= new Set(tasks.flatMap((task) =>
+			task instanceof NoopTask ? [] : task.scopeTargets.map((target) => getPathCollisionKey(target.path)),
+		))
+		if (!remoteSpellings) {
+			remoteSpellings = new Map()
+			for (const { stat } of remoteStats) {
+				const key = getPathCollisionKey(stat.path)
+				const previous = remoteSpellings.get(key)
+				remoteSpellings.set(key, previous === undefined || previous === stat.path ? stat.path : null)
+			}
+		}
+		const key = getPathCollisionKey(path)
+		const spelling = remoteSpellings.get(key)
+		return !plannedTargets.has(key) && (spelling === undefined || spelling === path)
+	}
+	appendCollisionSkipTasks(collisions, input, tasks)
 	const removeRemoteFolderTasks: BaseTask[] = []
 	const removeLocalFolderTasks: BaseTask[] = []
 	const mkdirLocalTasks: BaseTask[] = []
@@ -78,19 +114,22 @@ export async function twoWayDecider(
 	const removedMoveCandidates: RemovedRemoteFileCandidate[] = []
 	const addedMoveCandidates: AddedLocalFileCandidate[] = []
 
-	const removeRemoteFile = (p: string, remoteSize: number): boolean => {
+	const removeRemoteFile = (
+		p: string,
+		remote: Extract<StatModel, { isDir: false }>,
+	): boolean => {
 		const taskOptions = {
 			remotePath: p,
 			localPath: p,
 			remoteBaseDir,
 		}
-		if (remoteSize > maxFileSize) {
+		if (exceedsMaxFileSize(remote, maxFileSize)) {
 			tasks.push(
 				taskFactory.createSkippedTask({
 					...taskOptions,
 					reason: SkipReason.FileTooLarge,
 					maxSize: maxFileSize,
-					remoteSize,
+					...(hasKnownFileSize(remote) ? { remoteSize: remote.size } : {}),
 				}),
 			)
 			return false
@@ -99,19 +138,22 @@ export async function twoWayDecider(
 		return true
 	}
 
-	const removeLocalFile = (p: string, localSize: number): boolean => {
+	const removeLocalFile = (
+		p: string,
+		local: Extract<StatModel, { isDir: false }>,
+	): boolean => {
 		const taskOptions = {
 			remotePath: p,
 			localPath: p,
 			remoteBaseDir,
 		}
-		if (localSize > maxFileSize) {
+		if (exceedsMaxFileSize(local, maxFileSize)) {
 			tasks.push(
 				taskFactory.createSkippedTask({
 					...taskOptions,
 					reason: SkipReason.FileTooLarge,
 					maxSize: maxFileSize,
-					localSize,
+					localSize: local.size,
 				}),
 			)
 			return false
@@ -122,6 +164,9 @@ export async function twoWayDecider(
 
 	// * sync files
 	for (const p of mixedPath) {
+		if (collisions.isBlocked(p)) {
+			continue
+		}
 		const remote = remoteStatsMap.get(p)
 		const local = localStatsMap.get(p)
 		const record = syncRecords.get(p)
@@ -164,13 +209,18 @@ export async function twoWayDecider(
 									localExists: !!local,
 								},
 							})
-							if (remote.size > maxFileSize || local.size > maxFileSize) {
+							if (
+								exceedsMaxFileSize(remote, maxFileSize) ||
+								exceedsMaxFileSize(local, maxFileSize)
+							) {
 								tasks.push(
 									taskFactory.createSkippedTask({
 										...options,
 										reason: SkipReason.FileTooLarge,
 										maxSize: maxFileSize,
-										remoteSize: remote.size,
+										...(hasKnownFileSize(remote)
+											? { remoteSize: remote.size }
+											: {}),
 										localSize: local.size,
 									}),
 								)
@@ -185,6 +235,7 @@ export async function twoWayDecider(
 										...options,
 										record,
 										strategy: settings.conflictStrategy,
+										allowsCopyPath,
 										localStat: local,
 										remoteStat: remote,
 										mobileAppDownloadFileChunkSize:
@@ -207,13 +258,18 @@ export async function twoWayDecider(
 									localExists: !!local,
 								},
 							})
-							if (remote.size > maxFileSize || local.size > maxFileSize) {
+							if (
+								exceedsMaxFileSize(remote, maxFileSize) ||
+								exceedsMaxFileSize(local, maxFileSize)
+							) {
 								tasks.push(
 									taskFactory.createSkippedTask({
 										...options,
 										reason: SkipReason.FileTooLarge,
 										maxSize: maxFileSize,
-										remoteSize: remote.size,
+										...(hasKnownFileSize(remote)
+											? { remoteSize: remote.size }
+											: {}),
 										localSize: local.size,
 									}),
 								)
@@ -222,7 +278,9 @@ export async function twoWayDecider(
 							tasks.push(
 								taskFactory.createPullTask({
 									...options,
-									remoteSize: remote.size,
+									remoteSize: hasKnownFileSize(remote)
+										? remote.size
+										: undefined,
 									expectedRemoteStat: remote,
 									mobileAppDownloadFileChunkSize:
 										settings.mobileAppDownloadFileChunkSize,
@@ -242,13 +300,18 @@ export async function twoWayDecider(
 								localExists: !!local,
 							},
 						})
-						if (local.size > maxFileSize || remote.size > maxFileSize) {
+						if (
+							exceedsMaxFileSize(local, maxFileSize) ||
+							exceedsMaxFileSize(remote, maxFileSize)
+						) {
 							tasks.push(
 								taskFactory.createSkippedTask({
 									...options,
 									reason: SkipReason.FileTooLarge,
 									maxSize: maxFileSize,
-									remoteSize: remote.size,
+									...(hasKnownFileSize(remote)
+										? { remoteSize: remote.size }
+										: {}),
 									localSize: local.size,
 								}),
 							)
@@ -286,13 +349,15 @@ export async function twoWayDecider(
 								localExists: !!local,
 							},
 						})
-						if (remote.size > maxFileSize) {
+						if (exceedsMaxFileSize(remote, maxFileSize)) {
 							tasks.push(
 								taskFactory.createSkippedTask({
 									...options,
 									reason: SkipReason.FileTooLarge,
 									maxSize: maxFileSize,
-									remoteSize: remote.size,
+									...(hasKnownFileSize(remote)
+										? { remoteSize: remote.size }
+										: {}),
 								}),
 							)
 							continue
@@ -300,7 +365,7 @@ export async function twoWayDecider(
 						tasks.push(
 							taskFactory.createPullTask({
 								...options,
-								remoteSize: remote.size,
+								remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
 								expectedRemoteStat: remote,
 								mobileAppDownloadFileChunkSize:
 									settings.mobileAppDownloadFileChunkSize,
@@ -318,8 +383,8 @@ export async function twoWayDecider(
 								localExists: !!local,
 							},
 						})
-						if (remote.size > maxFileSize) {
-							removeRemoteFile(p, remote.size)
+						if (exceedsMaxFileSize(remote, maxFileSize)) {
+							removeRemoteFile(p, remote)
 						} else {
 							removedMoveCandidates.push({ path: p, remote, record })
 						}
@@ -348,7 +413,7 @@ export async function twoWayDecider(
 							localExists: !!local,
 						},
 					})
-					if (local.size > maxFileSize) {
+					if (exceedsMaxFileSize(local, maxFileSize)) {
 						tasks.push(
 							taskFactory.createSkippedTask({
 								...options,
@@ -376,7 +441,7 @@ export async function twoWayDecider(
 							localExists: !!local,
 						},
 					})
-					removeLocalFile(p, local.size)
+					removeLocalFile(p, local)
 					continue
 				}
 			}
@@ -404,12 +469,17 @@ export async function twoWayDecider(
 						},
 					})
 
-					if (remote.size > maxFileSize || local.size > maxFileSize) {
+					if (
+						exceedsMaxFileSize(remote, maxFileSize) ||
+						exceedsMaxFileSize(local, maxFileSize)
+					) {
 						tasks.push(
 							taskFactory.createSkippedTask({
 								...options,
 								reason: SkipReason.FileTooLarge,
-								remoteSize: remote.size,
+								...(hasKnownFileSize(remote)
+									? { remoteSize: remote.size }
+									: {}),
 								localSize: local.size,
 								maxSize: maxFileSize,
 							}),
@@ -424,6 +494,7 @@ export async function twoWayDecider(
 							taskFactory.createConflictResolveTask({
 								...options,
 								strategy: settings.conflictStrategy,
+								allowsCopyPath,
 								localStat: local,
 								remoteStat: remote,
 								mobileAppDownloadFileChunkSize:
@@ -445,12 +516,14 @@ export async function twoWayDecider(
 						},
 					})
 
-					if (remote.size > maxFileSize) {
+					if (exceedsMaxFileSize(remote, maxFileSize)) {
 						tasks.push(
 							taskFactory.createSkippedTask({
 								...options,
 								reason: SkipReason.FileTooLarge,
-								remoteSize: remote.size,
+								...(hasKnownFileSize(remote)
+									? { remoteSize: remote.size }
+									: {}),
 								maxSize: maxFileSize,
 							}),
 						)
@@ -459,7 +532,7 @@ export async function twoWayDecider(
 					tasks.push(
 						taskFactory.createPullTask({
 							...options,
-							remoteSize: remote.size,
+							remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
 							expectedRemoteStat: remote,
 							mobileAppDownloadFileChunkSize:
 								settings.mobileAppDownloadFileChunkSize,
@@ -480,7 +553,7 @@ export async function twoWayDecider(
 						},
 					})
 
-					if (local.size > maxFileSize) {
+					if (exceedsMaxFileSize(local, maxFileSize)) {
 						tasks.push(
 							taskFactory.createSkippedTask({
 								...options,
@@ -513,6 +586,9 @@ export async function twoWayDecider(
 	const localAllPaths = collectWalkPaths(localStats)
 	const remoteAllPaths = collectWalkPaths(remoteStats)
 	for (const [recordPath, record] of syncRecords) {
+		if (collisions.isBlocked(recordPath)) {
+			continue
+		}
 		if (
 			shouldCreateCleanRecordTask(recordPath, localAllPaths, remoteAllPaths)
 		) {
@@ -543,13 +619,14 @@ export async function twoWayDecider(
 			continue
 		}
 		const localPath = remotePathToLocalPath(remoteBaseDir, remote.path)
+		if (collisions.isBlocked(localPath)) {
+			continue
+		}
 		const local = localStatsMap.get(localPath)
 		const record = syncRecords.get(localPath)
 		if (local) {
 			if (!local.isDir) {
-				throw new Error(
-					`Folder conflict: remote path ${remote.path} is a folder but local path ${localPath} is a file`,
-				)
+				continue
 			}
 			if (!record) {
 				noopFolderTasks.push(
@@ -593,6 +670,12 @@ export async function twoWayDecider(
 				continue
 			}
 
+			if (
+				collisions.coversBlocked(localPath) ||
+				hasOversizedFileInFolder(remote.path, remoteStatsFiltered, maxFileSize)
+			) {
+				continue
+			}
 			if (hasIgnoredInFolder(remote.path, remoteStats)) {
 				const ignoredPaths = getIgnoredPathsInFolder(remote.path, remoteStats)
 				logger.debug({
@@ -664,9 +747,15 @@ export async function twoWayDecider(
 		if (!local.isDir) {
 			continue
 		}
+		if (collisions.isBlocked(local.path)) {
+			continue
+		}
 		const remote = remoteStatsMap.get(local.path)
 		const record = syncRecords.get(local.path)
 		if (remote) {
+			if (!remote.isDir) {
+				continue
+			}
 			if (!record) {
 				noopFolderTasks.push(
 					taskFactory.createNoopTask({
@@ -727,6 +816,12 @@ export async function twoWayDecider(
 					continue
 				}
 
+				if (
+					collisions.coversBlocked(local.path) ||
+					hasOversizedFileInFolder(local.path, localStatsFiltered, maxFileSize)
+				) {
+					continue
+				}
 				if (hasIgnoredInFolder(local.path, localStats)) {
 					const ignoredPaths = getIgnoredPathsInFolder(local.path, localStats)
 					logger.debug({
@@ -800,11 +895,6 @@ export async function twoWayDecider(
 				continue
 			}
 			continue
-		}
-		if (!remote.isDir) {
-			throw new Error(
-				`Folder conflict: local path ${local.path} is a folder but remote path ${remote.path} is a file`,
-			)
 		}
 	}
 

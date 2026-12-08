@@ -17,8 +17,8 @@ import type {
 	SyncReceipt,
 	TaskResult,
 } from '~/sync/tasks/task.interface'
+import { shouldStoreBase } from '~/sync/core/path-classifier'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
-import { isMergeablePath } from '~/sync/utils/is-mergeable-path'
 import { AsyncMutex } from '~/utils/async-lock'
 import { getDBKey } from '~/utils/get-db-key'
 import { isSameTime } from '~/utils/is-same-time'
@@ -55,13 +55,16 @@ async function computeFileDigest(
 	largeFileHashMutex: AsyncMutex,
 ): Promise<{ base?: { key: string }; contentHash?: string }> {
 	const shouldHash =
-		isMergeablePath(localPath) || fileSize <= getMaxHashBytes(Platform.isMobile)
+		shouldStoreBase(localPath, vault.configDir) ||
+		fileSize <= getMaxHashBytes(Platform.isMobile)
 	if (!shouldHash) {
 		return {}
 	}
 	const run = async () => {
 		const buffer = await readLocalBinary(vault, localPath)
-		return await computeBufferDigest(buffer, localPath)
+		return await computeBufferDigest(buffer, localPath, {
+			configDir: vault.configDir,
+		})
 	}
 	return fileSize >= LARGE_HASH_SERIALIZE_BYTES
 		? await largeFileHashMutex.runExclusive(run)
@@ -129,6 +132,7 @@ export async function updateMtimeInRecord(
 		localPath: string
 		receipt?: SyncReceipt
 	}> = []
+	let additionalCopies = 0
 	for (const { task, result } of tasksNeedingUpdate) {
 		if (task instanceof MkdirsRemoteTask) {
 			for (const pathInfo of task.getAllPaths()) {
@@ -139,6 +143,17 @@ export async function updateMtimeInRecord(
 				})
 			}
 		} else {
+			if (result.receipt?.kind === 'conflict-copy') {
+				additionalCopies++
+				for (const file of [result.receipt.original, result.receipt.copy]) {
+					expandedTasks.push({
+						task,
+						localPath: file.local.path,
+						receipt: { kind: 'synced', ...file },
+					})
+				}
+				continue
+			}
 			expandedTasks.push({
 				task,
 				localPath: task.localPath,
@@ -166,7 +181,8 @@ export async function updateMtimeInRecord(
 
 	const largeFileHashMutex = new AsyncMutex()
 	const taskChunks = chunk(expandedTasks, batch_size)
-	progress.completed += operationCount - expandedTasks.length
+	progress.total += additionalCopies
+	progress.completed += operationCount + additionalCopies - expandedTasks.length
 	emitSyncUpdateMtimeProgress(progress.total, progress.completed)
 
 	try {
@@ -223,7 +239,10 @@ export async function updateMtimeInRecord(
 										? getRecordContentHash(previousRecord)
 										: undefined)
 
-								if (!localStat.isDir && isMergeablePath(localPath)) {
+								if (
+									!localStat.isDir &&
+									shouldStoreBase(localPath, vault.configDir)
+								) {
 									if (!base && previousRecord?.base) {
 										base = previousRecord.base
 										contentHash ??= base.key
@@ -297,6 +316,14 @@ export async function updateMtimeInRecord(
 								}
 							}
 
+							const previous = records.get(localPath)
+							const conflictBase =
+								receipt.conflictBase ??
+								(previous &&
+								contentHash &&
+								contentHash === getRecordContentHash(previous)
+									? previous.conflictBase
+									: undefined)
 							return {
 								kind: 'set',
 								localPath,
@@ -305,6 +332,7 @@ export async function updateMtimeInRecord(
 									remote: receipt.remote,
 									...(base ? { base } : {}),
 									...(contentHash ? { contentHash } : {}),
+									...(conflictBase ? { conflictBase } : {}),
 								},
 							}
 						}

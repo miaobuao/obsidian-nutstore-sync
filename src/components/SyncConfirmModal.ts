@@ -143,8 +143,7 @@ export default class SyncConfirmModal extends Modal {
 			conflicts.disabled = !isTwoWay
 			conflictNote.setText(
 				i18n.t(
-					conflictStrategy === ConflictStrategy.NoConflictMerge ||
-						conflictStrategy === ConflictStrategy.Diff3
+					conflictStrategy === ConflictStrategy.NoConflictMerge
 						? 'sync.confirmModal.mergeFilesOnly'
 						: 'sync.confirmModal.priorityFilesOnly',
 				),

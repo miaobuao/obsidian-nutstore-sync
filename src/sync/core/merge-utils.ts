@@ -1,18 +1,12 @@
 import { isEqual } from 'es-toolkit/compat'
 import { BufferLike } from 'webdav'
-import {
-	DIFF3_MERGE_ENGINES,
-	NO_CONFLICT_MERGE_ENGINES,
-	resolveWithMergeRouter,
-} from './merge-engines/router'
+import { MERGE_ENGINES, resolveWithMergeRouter } from './merge-engines/router'
 import type {
-	Diff3MergeParams,
 	IntelligentMergeParams,
 	IntelligentMergeResult,
 } from './merge-engines/types'
 
 export type {
-	Diff3MergeParams,
 	IntelligentMergeParams,
 	IntelligentMergeResult,
 } from './merge-engines/types'
@@ -72,14 +66,8 @@ export function resolveByLatestTimestamp(
 
 // --- Logic for Merge Strategy Resolution ---
 
-export function resolveByDiff3Merge(
-	params: Diff3MergeParams,
-): IntelligentMergeResult {
-	return resolveWithMergeRouter(params, DIFF3_MERGE_ENGINES)
-}
-
-export async function resolveByIntelligentMerge(
+export function resolveAutoMerge(
 	params: IntelligentMergeParams,
-): Promise<IntelligentMergeResult> {
-	return resolveWithMergeRouter(params, NO_CONFLICT_MERGE_ENGINES)
+): IntelligentMergeResult {
+	return resolveWithMergeRouter(params, MERGE_ENGINES)
 }
