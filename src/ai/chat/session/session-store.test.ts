@@ -1,10 +1,13 @@
+import type { App } from 'obsidian'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryVault } from '@test/harness/memory-vault'
 import { obsidianRuntime } from '@test/obsidian-runtime'
 import { ChatState } from '~/ai/chat/runtime/chat-state'
 import type { Selection } from '~/ai/chat/runtime/selection'
 import type { ChatSession } from '~/ai/chat/domain'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import { SessionsFileBackend } from './session-files'
+import { UnsupportedChatSchemaVersionError } from './session-migration'
 import { encodeChatSessionForStorage } from './session-persistence'
 import { SessionStore, SessionUnavailableError } from './session-store'
 
@@ -129,4 +132,101 @@ describe('session loading failures', () => {
 			expect(state.loadedSessions.has(session.id)).toBe(false)
 		},
 	)
+
+	it('does not fall back to legacy storage or overwrite disk when a session file uses an unsupported future envelope schemaVersion', async () => {
+		const mem = new MemoryVault({ name: 'FutureSessionStoreVault' })
+		const app = mem.app as unknown as App
+		const backend = new SessionsFileBackend(app)
+		const id = 'future-envelope-会话-🌱'
+		const sessionPath = `.agents/nutstore-sync/sessions/${id}.json`
+		const futurePayload = JSON.stringify({
+			schemaVersion: 3,
+			session: await encodeChatSessionForStorage({
+				schemaVersion: 2,
+				id,
+				createdAt: 1,
+				updatedAt: 2,
+				subagents: { master: createEmptyMasterAgent(1) },
+			}),
+			title: '未来版本会话 🌱',
+		})
+		await app.vault.adapter.mkdir('.agents/nutstore-sync/sessions')
+		await app.vault.adapter.write(sessionPath, futurePayload)
+
+		const legacyGetSession = vi.fn(async () => ({
+			id,
+			createdAt: 1,
+			updatedAt: 1,
+			fragments: [],
+		}))
+		const state = new ChatState()
+		const store = new SessionStore(
+			state,
+			{ sanitizeSessionSelection: () => false } as unknown as Selection,
+			backend,
+			{
+				listSessionKeys: async () => [],
+				getSession: legacyGetSession,
+				unsetSession: async () => {},
+				getMeta: async () => ({ meta: null, index: [] }),
+			},
+		)
+
+		let caught: unknown
+		try {
+			await store.loadSessionById(id)
+		} catch (error) {
+			caught = error
+		}
+		expect(caught).toBeInstanceOf(SessionUnavailableError)
+		expect((caught as Error).cause).toBeInstanceOf(
+			UnsupportedChatSchemaVersionError,
+		)
+		expect(legacyGetSession).not.toHaveBeenCalled()
+		expect(await app.vault.adapter.read(sessionPath)).toBe(futurePayload)
+	})
+
+	it('keeps a future-schema chat-meta.json untouched on disk during index load and reconciliation', async () => {
+		const mem = new MemoryVault({ name: 'FutureMetaStoreVault' })
+		const app = mem.app as unknown as App
+		const backend = new SessionsFileBackend(app)
+		const validId = 'valid-当前会话-🌿'
+		const validSession: ChatSession = {
+			schemaVersion: 2,
+			id: validId,
+			createdAt: 10,
+			updatedAt: 20,
+			subagents: { master: createEmptyMasterAgent(10) },
+		}
+		await backend.writeSessionFile(validId, {
+			session: await encodeChatSessionForStorage(validSession),
+			title: '当前版本会话 🌿',
+		})
+		const metaPath = '.agents/nutstore-sync/chat-meta.json'
+		const futureMetaPayload = JSON.stringify({
+			schemaVersion: 2,
+			activeSessionId: validId,
+			orderedSessionIds: [validId],
+			sessions: {},
+		})
+		await app.vault.adapter.write(metaPath, futureMetaPayload)
+
+		const state = new ChatState()
+		const store = new SessionStore(
+			state,
+			{ sanitizeSessionSelection: () => false } as unknown as Selection,
+			backend,
+			{
+				listSessionKeys: async () => [],
+				getSession: async () => undefined,
+				unsetSession: async () => {},
+				getMeta: async () => ({ meta: null, index: [] }),
+			},
+		)
+
+		await store.loadSessionIndex()
+		expect(state.sessionIndex.map((item) => item.id)).toEqual([validId])
+		await store.persistMetaAndIndex()
+		expect(await app.vault.adapter.read(metaPath)).toBe(futureMetaPayload)
+	})
 })

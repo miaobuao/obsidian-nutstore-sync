@@ -21,6 +21,7 @@ import {
 	type PersistedChatSession,
 } from '~/ai/chat/session/session-persistence'
 import {
+	UnsupportedChatSchemaVersionError,
 	migrateChatSession,
 	normalizeLegacySession,
 } from '~/ai/chat/session/session-migration'
@@ -64,6 +65,7 @@ export class SessionUnavailableError extends Error {
 
 export class SessionStore {
 	private persistQueues = new Map<string, Promise<void>>()
+	private metaProtectedByFutureVersion = false
 
 	constructor(
 		private state: ChatState,
@@ -76,10 +78,27 @@ export class SessionStore {
 		) => void = () => {},
 	) {}
 
+	private async readMetaFileSafe(): Promise<ChatMetaFile | null> {
+		try {
+			const meta = await this.backend.readMetaFile()
+			this.metaProtectedByFutureVersion = false
+			return meta
+		} catch (error) {
+			if (error instanceof UnsupportedChatSchemaVersionError) {
+				this.metaProtectedByFutureVersion = true
+				logger.warn(
+					`Chat meta file uses unsupported future schemaVersion ${error.schemaVersion}; keeping on-disk file untouched`,
+				)
+				return null
+			}
+			throw error
+		}
+	}
+
 	async loadSessionIndex() {
 		const legacyMigration = await this.ensureMigratedFromLegacy()
 		const diskIds = new Set(await this.backend.listSessionIds())
-		const meta = await this.backend.readMetaFile()
+		const meta = await this.readMetaFileSafe()
 		const cachedIndex = legacyMigration?.migrated
 			? null
 			: buildSessionIndexFromMeta(meta, diskIds)
@@ -174,7 +193,7 @@ export class SessionStore {
 	) {
 		const diskIds =
 			known?.diskIds ?? new Set(await this.backend.listSessionIds())
-		const meta = known?.meta ?? (await this.backend.readMetaFile())
+		const meta = known ? known.meta : await this.readMetaFileSafe()
 		const validItems = new Map<string, ChatSessionIndexItem>()
 		for (const id of diskIds) {
 			try {
@@ -251,10 +270,16 @@ export class SessionStore {
 		try {
 			payload = await this.backend.readSessionFile(sessionId)
 		} catch (error) {
-			if (error instanceof SessionFileCorruptError) {
+			if (
+				error instanceof SessionFileCorruptError ||
+				error instanceof UnsupportedChatSchemaVersionError
+			) {
 				new Notice(
 					i18n.t('chatbox.errors.corruptSessionFile', {
-						path: error.filePath,
+						path:
+							error instanceof SessionFileCorruptError
+								? error.filePath
+								: getChatSessionPath(sessionId),
 					}),
 					10000,
 				)
@@ -367,6 +392,9 @@ export class SessionStore {
 	}
 
 	async persistMetaAndIndex() {
+		if (this.metaProtectedByFutureVersion) {
+			return
+		}
 		const sessions: ChatMetaFile['sessions'] = {}
 		for (const item of this.state.sessionIndex) {
 			sessions[item.id] = {
@@ -381,7 +409,18 @@ export class SessionStore {
 			orderedSessionIds: this.state.sessionIndex.map((item) => item.id),
 			sessions,
 		}
-		await this.backend.writeMetaFile(meta)
+		try {
+			await this.backend.writeMetaFile(meta)
+		} catch (error) {
+			if (error instanceof UnsupportedChatSchemaVersionError) {
+				this.metaProtectedByFutureVersion = true
+				logger.warn(
+					`Skipped overwriting chat meta file with unsupported future schemaVersion ${error.schemaVersion}`,
+				)
+				return
+			}
+			throw error
+		}
 	}
 
 	async deleteSession(sessionId: string) {

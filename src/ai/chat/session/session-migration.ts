@@ -24,6 +24,62 @@ import {
 import { normalizeReversibleToolOpRecord } from '~/ai/chat/messages/reversible-op-utils'
 import createId from '~/utils/create-id'
 
+export const MAX_SUPPORTED_CHAT_SESSION_SCHEMA_VERSION = 2
+export const MAX_SUPPORTED_CHAT_META_SCHEMA_VERSION = 1
+
+export class UnsupportedChatSchemaVersionError extends Error {
+	constructor(
+		public readonly schemaVersion: number,
+		kind: 'session' | 'meta' = 'session',
+	) {
+		super(`Unsupported chat ${kind} schemaVersion: ${schemaVersion}`)
+		this.name = 'UnsupportedChatSchemaVersionError'
+	}
+}
+
+function readFutureSchemaVersion(
+	value: unknown,
+	maxSupported: number,
+): number | undefined {
+	if (!value || typeof value !== 'object') return undefined
+	const version = (value as { schemaVersion?: unknown }).schemaVersion
+	if (
+		typeof version === 'number' &&
+		Number.isFinite(version) &&
+		version > maxSupported
+	) {
+		return version
+	}
+	return undefined
+}
+
+/**
+ * Returns the unsupported future schema version when a chat session (or its
+ * persisted `{ session }` file envelope) targets a newer plugin schema.
+ */
+export function getUnsupportedChatSessionSchemaVersion(
+	value: unknown,
+): number | undefined {
+	const direct = readFutureSchemaVersion(
+		value,
+		MAX_SUPPORTED_CHAT_SESSION_SCHEMA_VERSION,
+	)
+	if (direct !== undefined) return direct
+	if (value && typeof value === 'object' && 'session' in value) {
+		return readFutureSchemaVersion(
+			(value as { session?: unknown }).session,
+			MAX_SUPPORTED_CHAT_SESSION_SCHEMA_VERSION,
+		)
+	}
+	return undefined
+}
+
+export function getUnsupportedChatMetaSchemaVersion(
+	value: unknown,
+): number | undefined {
+	return readFutureSchemaVersion(value, MAX_SUPPORTED_CHAT_META_SCHEMA_VERSION)
+}
+
 export function normalizeLegacySession(
 	session: LegacyChatSession,
 ): LegacyChatSession {
@@ -282,6 +338,10 @@ export function migrateChatSession(value: unknown): {
 	session: ChatSession
 	changed: boolean
 } {
+	const futureVersion = getUnsupportedChatSessionSchemaVersion(value)
+	if (futureVersion !== undefined) {
+		throw new UnsupportedChatSchemaVersionError(futureVersion, 'session')
+	}
 	if (isV2Session(value)) {
 		const migrated = migrateAgentCheckpoints(value.subagents.master)
 		return {
@@ -293,6 +353,14 @@ export function migrateChatSession(value: unknown): {
 				: value,
 			changed: migrated.changed,
 		}
+	}
+	if (
+		value &&
+		typeof value === 'object' &&
+		'schemaVersion' in value &&
+		(value as { schemaVersion?: unknown }).schemaVersion !== undefined
+	) {
+		throw new Error('Malformed versioned chat session')
 	}
 	return {
 		session: migrateLegacySession(value as LegacyChatSession),

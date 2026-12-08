@@ -1,4 +1,9 @@
 import { normalizePath, type App } from 'obsidian'
+import {
+	UnsupportedChatSchemaVersionError,
+	getUnsupportedChatMetaSchemaVersion,
+	getUnsupportedChatSessionSchemaVersion,
+} from '~/ai/chat/session/session-migration'
 import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
 import {
 	readLocalText,
@@ -100,13 +105,40 @@ export class SessionsFileBackend {
 		}
 	}
 
+	private async assertWritableSchemaOnDisk(
+		filePath: string,
+		kind: 'session' | 'meta',
+	) {
+		let existing: string
+		try {
+			existing = await readLocalText(this.vault, filePath)
+		} catch (error) {
+			const exists = await this.adapter.exists(filePath)
+			if (!exists) {
+				return
+			}
+			throw error
+		}
+		let parsed: unknown
+		try {
+			parsed = JSON.parse(existing)
+		} catch {
+			return
+		}
+		const futureVersion =
+			kind === 'session'
+				? getUnsupportedChatSessionSchemaVersion(parsed)
+				: getUnsupportedChatMetaSchemaVersion(parsed)
+		if (futureVersion !== undefined) {
+			throw new UnsupportedChatSchemaVersionError(futureVersion, kind)
+		}
+	}
+
 	async writeSessionFile(id: string, payload: ChatSessionFilePayload) {
+		const filePath = getChatSessionPath(id)
+		await this.assertWritableSchemaOnDisk(filePath, 'session')
 		await this.ensureSessionsDir()
-		await writeLocalTextAtomic(
-			this.vault,
-			getChatSessionPath(id),
-			stringifyJsonFile(payload),
-		)
+		await writeLocalTextAtomic(this.vault, filePath, stringifyJsonFile(payload))
 	}
 
 	async readSessionFile(id: string): Promise<ChatSessionFilePayload> {
@@ -126,6 +158,10 @@ export class SessionsFileBackend {
 			parsed = JSON.parse(content)
 		} catch {
 			throw new SessionFileCorruptError(filePath)
+		}
+		const futureVersion = getUnsupportedChatSessionSchemaVersion(parsed)
+		if (futureVersion !== undefined) {
+			throw new UnsupportedChatSchemaVersionError(futureVersion, 'session')
 		}
 		if (!parsed || typeof parsed !== 'object') {
 			throw new SessionFileCorruptError(filePath)
@@ -161,10 +197,12 @@ export class SessionsFileBackend {
 	}
 
 	async writeMetaFile(meta: ChatMetaFile) {
+		const filePath = getChatMetaPath()
+		await this.assertWritableSchemaOnDisk(filePath, 'meta')
 		await this.ensureSessionsDir()
 		await writeLocalTextAtomic(
 			this.vault,
-			getChatMetaPath(),
+			filePath,
 			stringifyJsonFile(meta, true),
 		)
 	}
@@ -177,11 +215,16 @@ export class SessionsFileBackend {
 		} catch {
 			return null
 		}
+		let parsed: unknown
 		try {
-			const parsed = JSON.parse(content)
-			return isChatMetaFile(parsed) ? parsed : null
+			parsed = JSON.parse(content)
 		} catch {
 			return null
 		}
+		const futureVersion = getUnsupportedChatMetaSchemaVersion(parsed)
+		if (futureVersion !== undefined) {
+			throw new UnsupportedChatSchemaVersionError(futureVersion, 'meta')
+		}
+		return isChatMetaFile(parsed) ? parsed : null
 	}
 }
