@@ -1,4 +1,4 @@
-import type { StatModel } from '~/model/stat.model'
+import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { downloadRemoteFile } from '~/utils/chunked-download'
 import { statVaultItem } from '~/utils/stat-vault-item'
@@ -7,7 +7,7 @@ import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
 export default class PullTask extends BaseTask {
 	constructor(
 		readonly options: BaseTaskOptions & {
-			remoteSize: number
+			remoteSize?: number
 			expectedRemoteStat?: Extract<StatModel, { isDir: false }>
 			mobileAppDownloadFileChunkSize?: string
 		},
@@ -16,13 +16,17 @@ export default class PullTask extends BaseTask {
 	}
 
 	get remoteSize() {
+		const expected = this.options.expectedRemoteStat
+		if (expected && !hasKnownFileSize(expected)) {
+			return undefined
+		}
 		return this.options.remoteSize
 	}
 
 	async exec() {
 		try {
 			this.logger.info(
-				`[PullTask] ${this.remotePath} → ${this.localPath} (${this.remoteSize} bytes)`,
+				`[PullTask] ${this.remotePath} → ${this.localPath} (${this.remoteSize ?? 'unknown'} bytes)`,
 			)
 			const expected = this.options.expectedRemoteStat
 			const downloaded = await downloadRemoteFile({

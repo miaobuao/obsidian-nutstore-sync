@@ -1,4 +1,4 @@
-import { StatModel } from '~/model/stat.model'
+import { hasKnownFileSize, StatModel } from '~/model/stat.model'
 import { SyncMode } from '~/settings'
 
 export function areLooseEqualFiles(
@@ -14,6 +14,8 @@ export function areLooseEqualFiles(
 		!remote.isDeleted &&
 		!local.isDir &&
 		!remote.isDir &&
+		hasKnownFileSize(local) &&
+		hasKnownFileSize(remote) &&
 		local.size === remote.size
 	)
 }

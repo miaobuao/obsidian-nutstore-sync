@@ -1,5 +1,5 @@
 import { isAbsolute, join } from 'path-browserify'
-import type { StatModel } from '~/model/stat.model'
+import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
 import i18n from '~/i18n'
 import { extractHttpStatus } from '~/utils/nutstore-dav-error'
 import { isSameTime } from '~/utils/is-same-time'
@@ -138,6 +138,7 @@ export default class MoveRemoteTask extends BaseTask {
 				if (
 					remoteStat.isDir ||
 					!remoteStat.etag ||
+					!hasKnownFileSize(remoteStat) ||
 					remoteStat.size !== recordedLocal.size ||
 					remoteStat.etag !== this.expectedRemoteEtag
 				) {

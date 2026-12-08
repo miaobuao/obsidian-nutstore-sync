@@ -1,5 +1,5 @@
 import { dirname } from 'path-browserify'
-import type { StatModel } from '~/model/stat.model'
+import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
 import { getRecordContentHash } from '~/model/sync-record.model'
 import { isSameTime } from '~/utils/is-same-time'
 import type {
@@ -100,7 +100,11 @@ export async function resolveLocalFileMoves(
 
 	const removedBySize = new Map<number, IndexedRemovedCandidate[]>()
 	for (const candidate of removedCandidates) {
-		if (candidate.remote.size <= 0 || candidate.record.local.isDir) {
+		if (
+			!hasKnownFileSize(candidate.remote) ||
+			candidate.remote.size <= 0 ||
+			candidate.record.local.isDir
+		) {
 			continue
 		}
 		if (candidate.record.local.size !== candidate.remote.size) {

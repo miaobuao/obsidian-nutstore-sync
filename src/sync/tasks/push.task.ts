@@ -1,3 +1,4 @@
+import { hasKnownFileSize } from '~/model/stat.model'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { uploadRemoteFile } from '~/utils/chunked-download'
 import { isSameTime } from '~/utils/is-same-time'
@@ -58,6 +59,7 @@ export default class PushTask extends BaseTask {
 				if (
 					remoteStat.isDir ||
 					!remoteStat.etag ||
+					!hasKnownFileSize(remoteStat) ||
 					remoteStat.size !== content.byteLength ||
 					(uploaded.etag && remoteStat.etag !== uploaded.etag)
 				) {

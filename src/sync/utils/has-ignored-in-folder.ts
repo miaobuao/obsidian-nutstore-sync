@@ -1,5 +1,28 @@
 import { FsWalkResult } from '~/fs/fs.interface'
+import { exceedsMaxFileSize, type StatModel } from '~/model/stat.model'
 import { isSub } from '../../utils/is-sub'
+
+/**
+ * Check if any active file inside `dirPath` exceeds `maxFileSize` (including
+ * files whose remote size is unknown when a finite limit is configured).
+ */
+export function hasOversizedFileInFolder(
+	dirPath: string,
+	stats: readonly StatModel[],
+	maxFileSize: number,
+): boolean {
+	if (!Number.isFinite(maxFileSize)) {
+		return false
+	}
+	for (const stat of stats) {
+		if (!stat.isDir && isSub(dirPath, stat.path)) {
+			if (exceedsMaxFileSize(stat, maxFileSize)) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 /**
  * Check if there are any ignored files/folders within a directory

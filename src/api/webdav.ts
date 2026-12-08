@@ -211,8 +211,15 @@ function convertPropfindItemToFileStat(
 			? decodeHtmlEntities(props.displayname, { level: 'xml' })
 			: ''
 	const sizeStr =
-		typeof props.getcontentlength === 'string' ? props.getcontentlength : ''
-	const size = sizeStr ? Number.parseInt(sizeStr, 10) || 0 : 0
+		typeof props.getcontentlength === 'string'
+			? props.getcontentlength.trim()
+			: ''
+	const parsedSize = /^\d+$/.test(sizeStr) ? Number.parseInt(sizeStr, 10) : NaN
+	const size = isDir
+		? 0
+		: Number.isSafeInteger(parsedSize)
+			? parsedSize
+			: Number.NaN
 	const lastmod =
 		typeof props.getlastmodified === 'string' ? props.getlastmodified : ''
 	const mime =

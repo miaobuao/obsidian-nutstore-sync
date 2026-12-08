@@ -1,4 +1,4 @@
-import type { StatModel } from '~/model/stat.model'
+import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
 import { isSameTime } from '~/utils/is-same-time'
 import type {
 	SyncDecisionInput,
@@ -18,7 +18,10 @@ export function hasFileMetadataChanged(
 ): boolean {
 	return (
 		!isSameTime(current.mtime, recorded.mtime) ||
-		(!recorded.isDir && current.size !== recorded.size)
+		(!recorded.isDir &&
+			(!hasKnownFileSize(current) ||
+				!hasKnownFileSize(recorded) ||
+				current.size !== recorded.size))
 	)
 }
 

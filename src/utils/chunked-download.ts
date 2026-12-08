@@ -17,7 +17,8 @@ export class RemoteVersionDriftError extends Error {
 export interface FetchRemoteFileOptions {
 	webdav: WebDAVClient
 	remotePath: string
-	remoteSize: number
+	/** Expected byte length when known from PROPFIND; omit when `sizeUnknown`. */
+	remoteSize?: number
 	expectedEtag?: string | null
 	mobileAppDownloadFileChunkSize?: string
 }
@@ -85,7 +86,11 @@ export async function fetchRemoteFileBytes({
 	)
 	const pinnedExpected = normalizeEtagHeader(expectedEtag)
 
-	if (!Platform.isMobileApp || remoteSize <= chunkSize) {
+	if (
+		!Platform.isMobileApp ||
+		remoteSize === undefined ||
+		remoteSize <= chunkSize
+	) {
 		const response = await webdav.customRequest(remotePath, {
 			method: 'GET',
 		})
@@ -96,13 +101,22 @@ export async function fetchRemoteFileBytes({
 		const responseMtime = parseLastModifiedHeader(
 			response.headers.get('last-modified'),
 		)
+		const contentLengthHeader = response.headers.get('content-length')?.trim()
+		const declaredContentLength =
+			contentLengthHeader && /^\d+$/.test(contentLengthHeader)
+				? Number.parseInt(contentLengthHeader, 10)
+				: undefined
 		if (pinnedExpected && responseEtag !== pinnedExpected) {
 			throw new RemoteVersionDriftError(
 				`Remote ETag mismatch during download: expected ${pinnedExpected}, got ${responseEtag ?? 'none'}`,
 			)
 		}
 		const bytes = await response.arrayBuffer()
-		if (bytes.byteLength !== remoteSize) {
+		if (
+			(remoteSize !== undefined && bytes.byteLength !== remoteSize) ||
+			(declaredContentLength !== undefined &&
+				bytes.byteLength !== declaredContentLength)
+		) {
 			throw new Error('Remote Size Not Match!')
 		}
 		return {
@@ -253,7 +267,10 @@ export async function uploadRemoteFile(options: {
 		data: content,
 	})
 	if (response.status < 200 || response.status >= 300) {
-		throw new Error(`Upload failed with status ${response.status}`)
+		throw Object.assign(
+			new Error(`Upload failed with status ${response.status}`),
+			{ status: response.status },
+		)
 	}
 	const rawVersion = response.headers.get('x-file-version')
 	const parsedVersion = rawVersion ? Number.parseInt(rawVersion, 10) : NaN
