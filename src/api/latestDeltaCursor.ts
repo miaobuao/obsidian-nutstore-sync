@@ -1,14 +1,14 @@
 import { XMLParser } from 'fast-xml-parser'
-import type { NutstoreSettings } from '~/settings'
 import { apiLimiter } from '~/utils/api-limiter'
 import { escapeXmlText } from '~/utils/escape-xml-text'
 import { NSAPI } from '~/utils/ns-api'
+import type { NutstoreEndpointSettings } from '~/utils/nutstore-endpoints'
 import requestUrl from '~/utils/request-url'
 import { xmlTextValue } from '~/utils/xml-text-value'
 
 interface GetLatestDeltaCursorInput {
 	folderName: string
-	settings: NutstoreSettings
+	settings: NutstoreEndpointSettings
 	token: string
 	throwIfCancelled?: () => void
 }

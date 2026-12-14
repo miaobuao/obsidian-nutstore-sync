@@ -7,9 +7,10 @@ import { isAdapterPath, readLocalBinary } from './local-vault-io'
 export async function statVaultItem(
 	vault: Vault,
 	path: string,
+	options?: { adapterOnly: true },
 ): Promise<StatModel | undefined> {
 	path = normalizePath(path)
-	if (!isAdapterPath(vault, path)) {
+	if (!options?.adapterOnly && !isAdapterPath(vault, path)) {
 		const file = vault.getAbstractFileByPath(path)
 		if (file instanceof TFolder) {
 			return {
@@ -62,7 +63,7 @@ export async function statMatchingLocalFile(
 	bytes: ArrayBuffer,
 	mtime?: number,
 ) {
-	const before = await statVaultItem(vault, path)
+	const before = await statVaultItem(vault, path, { adapterOnly: true })
 	if (
 		!before ||
 		before.isDir ||
@@ -71,7 +72,7 @@ export async function statMatchingLocalFile(
 	)
 		return
 	if (!arrayBufferEquals(await readLocalBinary(vault, path), bytes)) return
-	const after = await statVaultItem(vault, path)
+	const after = await statVaultItem(vault, path, { adapterOnly: true })
 	if (
 		after &&
 		!after.isDir &&

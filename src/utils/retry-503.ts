@@ -5,6 +5,7 @@ import type { MaybePromise } from './types'
 
 const DEFAULT_INITIAL_DELAY_MS = 1_000
 const DEFAULT_MAX_DELAY_MS = 300_000
+const DEFAULT_MAX_ATTEMPTS = 5
 const CANCEL_POLL_SLICE_MS = 250
 
 export interface Retry503Options {
@@ -12,6 +13,7 @@ export interface Retry503Options {
 	onRetry?: (attempt: number, delayMs: number) => void
 	initialDelayMs?: number
 	maxDelayMs?: number
+	maxAttempts?: number
 }
 
 /**
@@ -31,6 +33,10 @@ export async function retryWith503Backoff<T>(
 		initialDelayMs,
 		options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS,
 	)
+	const maxAttempts = Math.max(
+		0,
+		Math.trunc(options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS),
+	)
 	let attempt = 0
 	let delayMs = initialDelayMs
 
@@ -39,7 +45,7 @@ export async function retryWith503Backoff<T>(
 		try {
 			return await fn()
 		} catch (error) {
-			if (!is503Error(error)) {
+			if (!is503Error(error) || attempt >= maxAttempts) {
 				throw error
 			}
 			attempt += 1

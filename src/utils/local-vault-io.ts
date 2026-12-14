@@ -1,4 +1,5 @@
 import { type App, normalizePath, TFile, Vault } from 'obsidian'
+import { arrayBufferEquals } from './array-buffer-equals'
 
 type LocalPathListener = (path: string) => void
 
@@ -60,33 +61,71 @@ export async function readLocalBinary(vault: Vault, path: string) {
 		return await vault.adapter.readBinary(normalizedPath)
 	}
 	const file = vault.getAbstractFileByPath(normalizedPath)
-	if (!file) {
-		throw new Error('cannot find file in local fs: ' + normalizedPath)
+	if (file instanceof TFile) {
+		return await vault.readBinary(file)
 	}
-	if (!(file instanceof TFile)) {
+	if (file) {
 		throw new Error('local path is not a file: ' + normalizedPath)
 	}
-	return await vault.readBinary(file)
+	const adapterStat = await vault.adapter.stat(normalizedPath)
+	if (adapterStat?.type === 'file') {
+		return await vault.adapter.readBinary(normalizedPath)
+	}
+	if (adapterStat?.type === 'folder') {
+		throw new Error('local path is not a file: ' + normalizedPath)
+	}
+	throw new Error('cannot find file in local fs: ' + normalizedPath)
 }
+
+export class LocalWriteVerificationError extends Error {
+	constructor(path: string, cause?: unknown) {
+		super(`Local file write did not verify: ${path}`, { cause })
+	}
+}
+
+export async function verifyAdapterBytes(
+	vault: Vault,
+	path: string,
+	expected: ArrayBuffer,
+) {
+	const actual = await vault.adapter
+		.readBinary(path)
+		.catch((error: unknown) => {
+			throw new LocalWriteVerificationError(path, error)
+		})
+	if (!arrayBufferEquals(actual, expected))
+		throw new LocalWriteVerificationError(path)
+}
+
+export type LocalBinaryWriteVerification = 'write' | 'bytes'
 
 export async function writeLocalBinary(
 	vault: Vault,
 	path: string,
 	data: ArrayBuffer,
+	options?: { verify: LocalBinaryWriteVerification },
 ) {
 	const normalizedPath = normalizePath(path)
-	if (isAdapterPathNormalized(vault, normalizedPath)) {
-		await vault.adapter.writeBinary(normalizedPath, data)
-	} else {
-		const file = vault.getAbstractFileByPath(normalizedPath)
-		if (file instanceof TFile) {
-			await vault.modifyBinary(file, data)
-		} else if (await vault.adapter.exists(normalizedPath)) {
+	try {
+		if (isAdapterPathNormalized(vault, normalizedPath)) {
 			await vault.adapter.writeBinary(normalizedPath, data)
 		} else {
-			await vault.createBinary(normalizedPath, data)
+			const file = vault.getAbstractFileByPath(normalizedPath)
+			if (file instanceof TFile) {
+				await vault.modifyBinary(file, data)
+			} else if (await vault.adapter.exists(normalizedPath)) {
+				await vault.adapter.writeBinary(normalizedPath, data)
+			} else {
+				await vault.createBinary(normalizedPath, data)
+			}
 		}
+	} catch (error) {
+		if (options?.verify)
+			throw new LocalWriteVerificationError(normalizedPath, error)
+		throw error
 	}
+	if (options?.verify === 'bytes')
+		await verifyAdapterBytes(vault, normalizedPath, data)
 	emitLocalPathChanged(normalizedPath)
 }
 
@@ -113,13 +152,38 @@ export async function readLocalText(vault: Vault, path: string) {
 		return await vault.adapter.read(normalizedPath)
 	}
 	const file = vault.getAbstractFileByPath(normalizedPath)
-	if (!file) {
-		throw new Error('cannot find file in local fs: ' + normalizedPath)
+	if (file instanceof TFile) {
+		return await vault.read(file)
 	}
-	if (!(file instanceof TFile)) {
+	if (file) {
 		throw new Error('local path is not a file: ' + normalizedPath)
 	}
-	return await vault.read(file)
+	const adapterStat = await vault.adapter.stat(normalizedPath)
+	if (adapterStat?.type === 'file') {
+		return await vault.adapter.read(normalizedPath)
+	}
+	if (adapterStat?.type === 'folder') {
+		throw new Error('local path is not a file: ' + normalizedPath)
+	}
+	throw new Error('cannot find file in local fs: ' + normalizedPath)
+}
+
+async function removeAdapterPath(
+	vault: Vault,
+	normalizedPath: string,
+	recursive: boolean,
+) {
+	const stat = await vault.adapter.stat(normalizedPath)
+	if (!stat) {
+		return
+	}
+	if (stat.type === 'folder') {
+		await vault.adapter.rmdir(normalizedPath, recursive)
+		emitLocalPathChanged(normalizedPath)
+		return
+	}
+	await vault.adapter.remove(normalizedPath)
+	emitLocalPathChanged(normalizedPath)
 }
 
 /**
@@ -150,21 +214,12 @@ export async function removeLocalPath(
 	const { vault, fileManager } = app
 	const normalizedPath = normalizePath(path)
 	if (isAdapterPathNormalized(vault, normalizedPath)) {
-		const stat = await vault.adapter.stat(normalizedPath)
-		if (!stat) {
-			return
-		}
-		if (stat.type === 'folder') {
-			await vault.adapter.rmdir(normalizedPath, recursive)
-			emitLocalPathChanged(normalizedPath)
-			return
-		}
-		await vault.adapter.remove(normalizedPath)
-		emitLocalPathChanged(normalizedPath)
+		await removeAdapterPath(vault, normalizedPath, recursive)
 		return
 	}
 	const file = vault.getAbstractFileByPath(normalizedPath)
 	if (!file) {
+		await removeAdapterPath(vault, normalizedPath, recursive)
 		return
 	}
 	await fileManager.trashFile(file)

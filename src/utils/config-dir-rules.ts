@@ -1,16 +1,10 @@
 import type NutstorePlugin from '~/index'
+import { PLUGIN_LOCAL_STATE_SUFFIX } from '~/storage/local-state'
 import GlobMatch, {
-	compileFilterRules,
 	type GlobFilterRule,
 	type GlobMatchOptions,
-	isPathIncluded,
 	isVoidGlobMatchOptions,
 } from './glob-match'
-import {
-	REMOTE_SYNC_CACHE_DIR,
-	REMOTE_SYNC_CACHE_FILENAME,
-	getSyncCacheLocalPath,
-} from './sync-cache-file'
 
 export type ConfigDirSyncMode = 'none' | 'bookmarks' | 'all'
 
@@ -30,11 +24,12 @@ const CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES = [
 	'plugins/**/node_modules',
 	'plugins/**/.git',
 	'plugins/**/.pnpm-store',
+	PLUGIN_LOCAL_STATE_SUFFIX,
 	'plugins/nutstore-sync/data.local.json',
+	'plugins/nutstore-sync/cache/ObsidianNutstoreSync.SyncCache.v1',
 	'plugins/nutstore-sync/main.js',
 	'plugins/nutstore-sync/manifest.json',
 	'plugins/nutstore-sync/styles.css',
-	`${REMOTE_SYNC_CACHE_DIR}/${REMOTE_SYNC_CACHE_FILENAME}`,
 	'workspace',
 	'workspace.json',
 	'workspace-mobile.json',
@@ -62,29 +57,6 @@ export function getConfigDirSystemFilterRules(
 		makeSystemExclusionRule(`${configDir}/${suffix}`),
 		makeSystemExclusionRule(`${configDir}/${suffix}/**`),
 	])
-}
-
-/**
- * The remote traversal cache is implementation state, but its current remote
- * location is inside the vault config directory. Respect the config-directory
- * sync mode and the user's own filter rules before accessing it.
- *
- * System filter rules are intentionally not considered here: they prevent the
- * cache file from being synchronized as user content, while this check decides
- * whether the cache service may access its dedicated remote storage.
- */
-export function shouldUseRemoteTraversalCache(
-	configDir: string,
-	mode: ConfigDirSyncMode,
-	filterRules: ConfigDirFilterRuleInput,
-): boolean {
-	if (mode !== 'all') {
-		return false
-	}
-	return isPathIncluded(
-		getSyncCacheLocalPath(configDir),
-		compileFilterRules(filterRules.rules),
-	)
 }
 
 /**
@@ -121,7 +93,7 @@ export function computeEffectiveFilterRulesFromParts(
 
 	if (mode === 'none') {
 		rules.push({
-			expr: configDir,
+			expr: `/${configDir}`,
 			options: { caseSensitive: false },
 			type: 'exclude',
 		})
@@ -190,7 +162,7 @@ export function computeEffectiveFilterRules(
 	plugin: NutstorePlugin,
 ): EffectiveFilterRules {
 	const configDir = plugin.app.vault.configDir
-	const mode: ConfigDirSyncMode = plugin.settings.configDirSyncMode ?? 'none'
+	const mode: ConfigDirSyncMode = plugin.settings.configDirSyncMode
 	return computeEffectiveFilterRulesFromParts(
 		configDir,
 		mode,

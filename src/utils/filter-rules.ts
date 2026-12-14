@@ -2,6 +2,7 @@ import path from 'path-browserify'
 import GlobMatch, {
 	type GlobMatchOptions,
 	isVoidGlobMatchOptions,
+	toExactPathPattern,
 } from './gitignore-pattern'
 
 export type FilterRuleType = 'include' | 'exclude'
@@ -21,7 +22,7 @@ export interface CompiledFilterRule {
 }
 
 export function compileFilterRules(
-	rules: GlobFilterRule[] = [],
+	rules: readonly GlobFilterRule[] = [],
 ): CompiledFilterRule[] {
 	return rules
 		.filter((rule) => rule.disabled !== true && !isVoidGlobMatchOptions(rule))
@@ -29,35 +30,6 @@ export function compileFilterRules(
 			match: new GlobMatch(rule.expr, rule.options),
 			type: rule.type,
 		}))
-}
-
-export interface LegacyFilterRules {
-	exclusionRules?: GlobMatchOptions[]
-	inclusionRules?: GlobMatchOptions[]
-	rules?: GlobFilterRule[]
-}
-
-export function migrateLegacyFilterRules(
-	filterRules: LegacyFilterRules | undefined,
-): { rules: GlobFilterRule[]; migrated: boolean } {
-	const source = filterRules ?? {}
-	if (Array.isArray(source.rules)) {
-		return { rules: [...source.rules], migrated: false }
-	}
-	const hasLegacyKeys =
-		Array.isArray(source.exclusionRules) || Array.isArray(source.inclusionRules)
-	const exclusions = (source.exclusionRules ?? []).map((rule) => ({
-		...rule,
-		type: 'exclude' as const,
-	}))
-	const inclusions = (source.inclusionRules ?? []).map((rule) => ({
-		...rule,
-		type: 'include' as const,
-	}))
-	return {
-		rules: [...exclusions, ...inclusions],
-		migrated: hasLegacyKeys,
-	}
 }
 
 function hasNormalizedSegments(rawPath: string): boolean {
@@ -85,13 +57,13 @@ function normalizePathSegments(rawPath: string) {
 		return trimmed ? trimmed.split('/').filter(Boolean) : []
 	}
 	const normalized = path.normalize(rawPath)
-	const trimmed = normalized.replace(/^\.+\//, '').replace(/^\/+/, '')
+	const trimmed = normalized.replace(/^(?:\.\.?\/)+/, '').replace(/^\/+/, '')
 	const withoutTrailing = trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
 	return withoutTrailing ? withoutTrailing.split('/').filter(Boolean) : []
 }
 
 function evaluateSegment(
-	rules: CompiledFilterRule[],
+	rules: readonly CompiledFilterRule[],
 	normalized: string,
 	lastSegment: string,
 	isDirNode: boolean,
@@ -107,7 +79,7 @@ function evaluateSegment(
 /** Apply ordered rules to every ancestor before deciding the leaf. */
 export function isPathIncluded(
 	rawPath: string,
-	rules: CompiledFilterRule[],
+	rules: readonly CompiledFilterRule[],
 	isDir = false,
 ): boolean {
 	if (rules.length === 0) return true
@@ -136,7 +108,7 @@ export function isPathIncluded(
  * (e.g. a single sync run). Caches directory-prefix pruning and leaf decisions.
  */
 export function createPathInclusionChecker(
-	rules: CompiledFilterRule[],
+	rules: readonly CompiledFilterRule[],
 ): (rawPath: string, isDir?: boolean) => boolean {
 	if (rules.length === 0) return () => true
 	const dirCache = new Map<string, boolean>()
@@ -204,6 +176,54 @@ export function createPathInclusionChecker(
 		fileCache.set(fullKey, included)
 		return included
 	}
+}
+
+export interface FilterPathTarget {
+	path: string
+	/** Omit when the caller does not know whether the path is a file or directory. */
+	isDir?: boolean
+}
+
+export function createPathExcludeRule(rawPath: string): GlobFilterRule | null {
+	const expr = toExactPathPattern(rawPath)
+	if (!expr) return null
+	return {
+		expr,
+		options: { caseSensitive: false },
+		type: 'exclude',
+	}
+}
+
+export function isFilterPathExcluded(
+	target: FilterPathTarget,
+	compiled: readonly CompiledFilterRule[],
+): boolean {
+	if (!toExactPathPattern(target.path)) return false
+	if (target.isDir !== undefined) {
+		return !isPathIncluded(target.path, compiled, target.isDir)
+	}
+	return (
+		!isPathIncluded(target.path, compiled, false) &&
+		!isPathIncluded(target.path, compiled, true)
+	)
+}
+
+export function appendExcludePathRules(
+	rules: readonly GlobFilterRule[],
+	targets: readonly FilterPathTarget[],
+): { rules: GlobFilterRule[]; added: GlobFilterRule[] } {
+	const nextRules = [...rules]
+	const compiled = compileFilterRules(nextRules)
+	const added: GlobFilterRule[] = []
+	for (const target of targets) {
+		if (isFilterPathExcluded(target, compiled)) continue
+		const rule = createPathExcludeRule(target.path)
+		if (!rule) continue
+		nextRules.push(rule)
+		compiled.push(...compileFilterRules([rule]))
+		added.push(rule)
+	}
+	return { rules: nextRules, added }
 }
 
 export type { GlobMatchOptions }

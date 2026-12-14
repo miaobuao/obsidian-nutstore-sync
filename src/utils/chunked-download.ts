@@ -2,7 +2,10 @@ import { normalizePath, Platform, Vault } from 'obsidian'
 import { dirname } from 'path-browserify'
 import type { WebDAVClient } from 'webdav'
 import { parseMobileAppDownloadFileChunkSize } from './download-chunk-size'
-import { writeLocalBinary } from './local-vault-io'
+import {
+	type LocalBinaryWriteVerification,
+	writeLocalBinary,
+} from './local-vault-io'
 import logger from './logger'
 import { mkdirsVault } from './mkdirs-vault'
 
@@ -26,6 +29,7 @@ export interface FetchRemoteFileOptions {
 export interface DownloadRemoteFileOptions extends FetchRemoteFileOptions {
 	vault: Vault
 	localPath: string
+	verifyLocalWrite: LocalBinaryWriteVerification
 }
 
 export interface FetchedRemoteFile {
@@ -101,9 +105,17 @@ export async function fetchRemoteFileBytes({
 		const responseMtime = parseLastModifiedHeader(
 			response.headers.get('last-modified'),
 		)
+		const contentEncoding = response.headers
+			.get('content-encoding')
+			?.trim()
+			.toLowerCase()
+		const isIdentityEncoding =
+			!contentEncoding || contentEncoding === 'identity'
 		const contentLengthHeader = response.headers.get('content-length')?.trim()
 		const declaredContentLength =
-			contentLengthHeader && /^\d+$/.test(contentLengthHeader)
+			isIdentityEncoding &&
+			contentLengthHeader &&
+			/^\d+$/.test(contentLengthHeader)
 				? Number.parseInt(contentLengthHeader, 10)
 				: undefined
 		if (pinnedExpected && responseEtag !== pinnedExpected) {
@@ -160,6 +172,15 @@ export async function fetchRemoteFileBytes({
 		}
 		if (response.status !== 206) {
 			throw new Error(`Range download failed with status ${response.status}`)
+		}
+		const chunkEncoding = response.headers
+			.get('content-encoding')
+			?.trim()
+			.toLowerCase()
+		if (chunkEncoding && chunkEncoding !== 'identity') {
+			throw new Error(
+				`Unexpected Content-Encoding "${chunkEncoding}" on ranged download of ${remotePath}`,
+			)
 		}
 		const contentRange = parseContentRangeHeader(
 			response.headers.get('content-range'),
@@ -226,7 +247,9 @@ export async function downloadRemoteFile(
 	const fetched = await fetchRemoteFileBytes(options)
 	const normalizedLocalPath = normalizePath(options.localPath)
 	await mkdirsVault(options.vault, dirname(normalizedLocalPath))
-	await writeLocalBinary(options.vault, normalizedLocalPath, fetched.bytes)
+	await writeLocalBinary(options.vault, normalizedLocalPath, fetched.bytes, {
+		verify: options.verifyLocalWrite,
+	})
 	return fetched
 }
 

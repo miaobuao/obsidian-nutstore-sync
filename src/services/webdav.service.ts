@@ -11,17 +11,18 @@ export class WebDAVService extends BaseService {
 
 	async createWebDAVClient(
 		check: () => void = () => {},
+		connection = this.plugin.getConnectionSnapshot(),
 	): Promise<WebDAVClient> {
 		const scope = this.plugin.sync.lifecycle.scope
-		const davEndpoint = getNutstoreDavEndpoint(this.plugin.settings)
+		const davEndpoint = getNutstoreDavEndpoint(connection)
 		let client: WebDAVClient
-		if (this.plugin.settings.loginMode === 'manual') {
+		if (connection.loginMode === 'manual') {
 			client = createClient(davEndpoint, {
-				username: this.plugin.settings.account,
-				password: this.plugin.settings.credential,
+				username: connection.account,
+				password: connection.credential,
 			})
 		} else {
-			const oauth = await this.plugin.getDecryptedOAuthInfo()
+			const oauth = await this.plugin.getDecryptedOAuthInfo(connection)
 			client = createClient(davEndpoint, {
 				username: oauth.username,
 				password: oauth.access_token,

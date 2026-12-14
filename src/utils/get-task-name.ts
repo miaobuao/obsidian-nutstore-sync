@@ -79,11 +79,14 @@ const SKIP_REASON_KEYS = {
 	[SkipReason.PathCaseConflict]: 'sync.skipReason.path-case-conflict',
 } as const satisfies Record<SkipReason, string>
 
+export function getSkipReasonText(skipReason?: SkipReason): string {
+	return skipReason ? i18n.t(SKIP_REASON_KEYS[skipReason]) : ''
+}
+
 /** Localized at call time, so a retained descriptor follows the current language. */
 export function getTaskLabel({ kind, skipReason }: TaskDescriptor): string {
 	if (kind === 'skip') {
-		const reasonText = skipReason ? i18n.t(SKIP_REASON_KEYS[skipReason]) : ''
-		return `${i18n.t('sync.fileOp.skip')}: ${reasonText}`
+		return `${i18n.t('sync.fileOp.skip')}: ${getSkipReasonText(skipReason)}`
 	}
 	return i18n.t(`sync.fileOp.${kind}`)
 }

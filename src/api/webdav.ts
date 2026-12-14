@@ -21,13 +21,16 @@
 import { isNil } from 'es-toolkit/compat'
 import { XMLParser } from 'fast-xml-parser'
 import { decode as decodeHtmlEntities } from 'html-entities'
-import { basename, normalize } from 'path-browserify'
+import { basename, dirname, normalize } from 'path-browserify'
 import { FileStat } from 'webdav'
 import type { StatModel } from '~/model/stat.model'
-import type { NutstoreSettings } from '~/settings'
+import { isAbortError } from '~/utils/abort'
 import { apiLimiter } from '~/utils/api-limiter'
 import { fileStatToStatModel } from '~/utils/file-stat-to-stat-model'
-import { getNutstoreDavEndpoint } from '~/utils/nutstore-endpoints'
+import {
+	getNutstoreDavEndpoint,
+	type NutstoreEndpointSettings,
+} from '~/utils/nutstore-endpoints'
 import requestUrl from '~/utils/request-url'
 import { RequestUrlError } from '~/utils/request-url-error'
 import { retryWith503Backoff } from '~/utils/retry-503'
@@ -180,7 +183,13 @@ function decodeHrefToSandboxPath(rawHref: string, serverBase: string): string {
 		pathname = new URL(entityDecoded).pathname
 	}
 	const decodedPath = decodeURIComponent(pathname)
-	const cleanBase = serverBase === '/' ? '' : serverBase.replace(/\/+$/, '')
+	let decodedBase = serverBase
+	try {
+		decodedBase = decodeURIComponent(serverBase)
+	} catch {
+		// Fall back to literal serverBase when it contains non-URI percent sequences.
+	}
+	const cleanBase = decodedBase === '/' ? '' : decodedBase.replace(/\/+$/, '')
 	let rel = decodedPath
 	if (cleanBase) {
 		if (decodedPath === cleanBase || decodedPath === `${cleanBase}/`) {
@@ -310,8 +319,60 @@ export function parsePropfindXml(
 		.items
 }
 
+function requestPropfind(
+	url: string,
+	token: string,
+	depth: '0' | '1',
+	throwIfCancelled?: () => void,
+	onRetry?: () => void,
+	maxAttempts?: number,
+) {
+	return retryWith503Backoff(
+		() =>
+			apiLimiter.schedule(() => {
+				throwIfCancelled?.()
+				return requestUrl({
+					url,
+					method: 'PROPFIND',
+					headers: {
+						Authorization: `Basic ${token}`,
+						'Content-Type': 'application/xml',
+						Depth: depth,
+					},
+					body: PROPFIND_REQUEST_BODY,
+				})
+			}),
+		{ throwIfCancelled, onRetry, maxAttempts },
+	)
+}
+
+async function getDirectoryPage(
+	url: string,
+	serverBase: string,
+	token: string,
+	throwIfCancelled?: () => void,
+	onRetry?: () => void,
+	maxAttempts?: number,
+) {
+	throwIfCancelled?.()
+	const response = await requestPropfind(
+		url,
+		token,
+		'1',
+		throwIfCancelled,
+		onRetry,
+		maxAttempts,
+	)
+	throwIfCancelled?.()
+	const link = getHeaderCaseInsensitive(response.headers, 'link')
+	return {
+		...parsePropfindXmlDetailed(response.text, serverBase),
+		nextLink: link ? extractNextLink(link) : null,
+	}
+}
+
 export async function getDirectoryContents(
-	settings: NutstoreSettings,
+	settings: NutstoreEndpointSettings,
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
@@ -329,29 +390,16 @@ export async function getDirectoryContents(
 	const seenPageUrls = new Set<string>([currentUrl])
 
 	while (true) {
-		throwIfCancelled?.()
-		const response = await retryWith503Backoff(
-			() =>
-				apiLimiter.schedule(async () => {
-					throwIfCancelled?.()
-					return await requestUrl({
-						url: currentUrl,
-						method: 'PROPFIND',
-						headers: {
-							Authorization: `Basic ${token}`,
-							'Content-Type': 'application/xml',
-							Depth: '1',
-						},
-						body: PROPFIND_REQUEST_BODY,
-					})
-				}),
-			{ throwIfCancelled, onRetry: onRetry ? () => onRetry() : undefined },
-		)
-		throwIfCancelled?.()
-
-		const { items: pageItems, unreadable } = parsePropfindXmlDetailed(
-			response.text,
+		const {
+			items: pageItems,
+			unreadable,
+			nextLink,
+		} = await getDirectoryPage(
+			currentUrl,
 			serverBase,
+			token,
+			throwIfCancelled,
+			onRetry,
 		)
 		for (const stat of pageItems) {
 			const canonical = normalizeCanonicalPath(stat.filename)
@@ -370,12 +418,6 @@ export async function getDirectoryContents(
 			onUnreadableItem?.({ ...entry, path: canonical })
 		}
 
-		const linkHeader = getHeaderCaseInsensitive(response.headers, 'link')
-		if (!linkHeader) {
-			break
-		}
-
-		const nextLink = extractNextLink(linkHeader)
 		if (!nextLink) {
 			break
 		}
@@ -394,13 +436,64 @@ export async function getDirectoryContents(
 	return contents
 }
 
+export async function tryGetDirectoryFileStats(
+	settings: NutstoreEndpointSettings,
+	token: string,
+	path: string,
+	throwIfCancelled?: () => void,
+	onRetry?: () => void,
+) {
+	try {
+		const davEndpoint = getNutstoreDavEndpoint(settings)
+		const parent = normalizeCanonicalPath(path)
+		const { items, unreadable, nextLink } = await getDirectoryPage(
+			`${davEndpoint}${encodeDavPath(path)}`,
+			new URL(davEndpoint).pathname,
+			token,
+			throwIfCancelled,
+			onRetry,
+			1,
+		)
+		if (nextLink) return
+
+		const seen = new Set(unreadable.map((item) => item.path))
+		const parentItems = items.filter((item) => item.filename === parent)
+		if (
+			seen.has(parent) ||
+			parentItems.length !== 1 ||
+			parentItems[0]?.type !== 'directory'
+		) {
+			return
+		}
+
+		const stats = new Map<string, Extract<StatModel, { isDir: false }>>()
+		for (const item of items) {
+			const key = item.filename
+			if (key === parent || dirname(key) !== parent) continue
+			if (seen.has(key)) {
+				stats.delete(key)
+				continue
+			}
+			seen.add(key)
+			const stat = fileStatToStatModel(item)
+			if (!stat.isDir && stat.etag && !stat.sizeUnknown && stat.mtime !== 0) {
+				stats.set(key, stat)
+			}
+		}
+		return stats
+	} catch (error) {
+		if (isAbortError(error)) throw error
+		throwIfCancelled?.()
+	}
+}
+
 /**
  * Fetches an atomic `{ etag, size, mtime }` snapshot for a single remote path
  * using `PROPFIND Depth: 0`. Preferred over `HEAD`, whose `200` response on
  * Nutstore omits `ETag` and reports `Content-Length: 0`.
  */
 export async function statRemotePath(
-	settings: NutstoreSettings,
+	settings: NutstoreEndpointSettings,
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
@@ -412,22 +505,12 @@ export async function statRemotePath(
 	const url = `${davEndpoint}${encodeDavPath(canonicalTarget)}`
 
 	try {
-		const response = await retryWith503Backoff(
-			() =>
-				apiLimiter.schedule(async () => {
-					throwIfCancelled?.()
-					return await requestUrl({
-						url,
-						method: 'PROPFIND',
-						headers: {
-							Authorization: `Basic ${token}`,
-							'Content-Type': 'application/xml',
-							Depth: '0',
-						},
-						body: PROPFIND_REQUEST_BODY,
-					})
-				}),
-			{ throwIfCancelled, onRetry: onRetry ? () => onRetry() : undefined },
+		const response = await requestPropfind(
+			url,
+			token,
+			'0',
+			throwIfCancelled,
+			onRetry,
 		)
 		throwIfCancelled?.()
 		const { items: entries, unreadable } = parsePropfindXmlDetailed(

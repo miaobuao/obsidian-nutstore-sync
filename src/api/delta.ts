@@ -1,9 +1,9 @@
 import { XMLParser } from 'fast-xml-parser'
 import { decode as decodeHtmlEntities } from 'html-entities'
-import type { NutstoreSettings } from '~/settings'
 import { apiLimiter } from '~/utils/api-limiter'
 import { escapeXmlText } from '~/utils/escape-xml-text'
 import { NSAPI } from '~/utils/ns-api'
+import type { NutstoreEndpointSettings } from '~/utils/nutstore-endpoints'
 import requestUrl from '~/utils/request-url'
 import { xmlTextValue } from '~/utils/xml-text-value'
 
@@ -28,7 +28,7 @@ export interface DeltaResponse {
 interface GetDeltaInput {
 	folderName: string
 	cursor?: string
-	settings: NutstoreSettings
+	settings: NutstoreEndpointSettings
 	token: string
 	throwIfCancelled?: () => void
 }
@@ -54,19 +54,23 @@ interface RawDeltaResponse {
 }
 
 function toBoolean(value: unknown): boolean {
-	return value === true || value === 'true'
+	if (typeof value === 'string') return value.trim() === 'true'
+	return value === true
 }
 
 function toNumber(value: unknown): number {
-	const num = Number(value)
+	const normalized = typeof value === 'string' ? value.trim() : value
+	if (normalized === '') return 0
+	const num = Number(normalized)
 	return Number.isFinite(num) ? num : 0
 }
 
 function toPositiveInt(value: unknown): number | undefined {
-	if (value === undefined || value === null || value === '') {
+	const normalized = typeof value === 'string' ? value.trim() : value
+	if (normalized === undefined || normalized === null || normalized === '') {
 		return undefined
 	}
-	const num = Number(value)
+	const num = Number(normalized)
 	return Number.isSafeInteger(num) && num > 0 ? num : undefined
 }
 
@@ -76,6 +80,7 @@ export function parseDeltaXml(xmlText: string): { response: DeltaResponse } {
 		attributeNamePrefix: '',
 		removeNSPrefix: true,
 		parseTagValue: false,
+		trimValues: false,
 		numberParseOptions: {
 			eNotation: false,
 			hex: true,
@@ -110,14 +115,14 @@ export function parseDeltaXml(xmlText: string): { response: DeltaResponse } {
 		size: toNumber(entry.size),
 		isDeleted: toBoolean(entry.isDeleted),
 		isDir: toBoolean(entry.isDir),
-		modified: xmlTextValue(entry.modified),
+		modified: xmlTextValue(entry.modified).trim(),
 		revision: toPositiveInt(entry.revision),
 	}))
 
 	return {
 		response: {
 			reset: toBoolean(raw.reset),
-			cursor: xmlTextValue(raw.cursor),
+			cursor: xmlTextValue(raw.cursor).trim(),
 			hasMore: toBoolean(raw.hasMore),
 			delta: {
 				entry: entries,

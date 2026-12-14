@@ -4,12 +4,15 @@ import type { RequestUrlResponse } from 'obsidian'
 import type { DeltaEntry } from '~/api/delta'
 import { getDelta } from '~/api/delta'
 import { getLatestDeltaCursor } from '~/api/latestDeltaCursor'
-import { getDirectoryContents, statRemotePath } from '~/api/webdav'
-import type { NutstoreSettings } from '~/settings'
+import {
+	getDirectoryContents,
+	statRemotePath,
+	tryGetDirectoryFileStats,
+} from '~/api/webdav'
 import type { StatModel } from '~/model/stat.model'
-import { traverseWebDAVKV, type TraverseWebDAVCache } from '~/storage'
+import type { TraverseWebDAVCache } from '~/storage'
 import { fileStatToStatModel } from './file-stat-to-stat-model'
-import { TRAVERSAL_CACHE_SCHEMA } from './get-db-key'
+import type { NutstoreEndpointSettings } from './nutstore-endpoints'
 import { RequestUrlError } from './request-url-error'
 import {
 	FULL_RESCAN_INTERVAL_MS,
@@ -21,9 +24,7 @@ vi.mock('~/api/latestDeltaCursor', () => ({ getLatestDeltaCursor: vi.fn() }))
 vi.mock('~/api/webdav', () => ({
 	getDirectoryContents: vi.fn(),
 	statRemotePath: vi.fn(),
-}))
-vi.mock('~/storage', () => ({
-	traverseWebDAVKV: { get: vi.fn(), set: vi.fn(), unset: vi.fn() },
+	tryGetDirectoryFileStats: vi.fn(),
 }))
 vi.mock('./logger', () => ({
 	default: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
@@ -31,6 +32,10 @@ vi.mock('./logger', () => ({
 vi.mock('./sleep', () => ({ default: vi.fn(async () => {}) }))
 
 const root = '/Workspace/'
+const endpointSettings: NutstoreEndpointSettings = {
+	loginMode: 'manual',
+	nutstoreEnterpriseBaseUrl: '',
+}
 const folder = `${root}资料 Notes 📚 & 100%/`
 const sibling = `${root}Archive 归档 🗂️/`
 const note = `${folder}Example 示例 ✨.md`
@@ -84,16 +89,26 @@ function traversal(options?: {
 	fullRescanIntervalMs?: number
 }) {
 	return new ResumableWebDAVTraversal({
-		settings: {} as NutstoreSettings,
+		settings: endpointSettings,
 		token: 'test-token',
 		remoteBaseDir: root,
 		kvKey: 'test-cache',
+		cache: cacheStore,
 		now: options?.now,
 		fullRescanIntervalMs: options?.fullRescanIntervalMs,
 	})
 }
 
 let cache: TraverseWebDAVCache | undefined
+const cacheStore = {
+	read: vi.fn(async () => ({ value: structuredClone(cache), damaged: false })),
+	write: vi.fn(async (value: TraverseWebDAVCache) => {
+		cache = structuredClone(value)
+	}),
+	clear: vi.fn(async () => {
+		cache = undefined
+	}),
+}
 
 function delta(entries: DeltaEntry[], cursor = 'next') {
 	vi.mocked(getDelta).mockReset()
@@ -119,16 +134,6 @@ function delta(entries: DeltaEntry[], cursor = 'next') {
 beforeEach(() => {
 	vi.resetAllMocks()
 	cache = undefined
-	vi.mocked(traverseWebDAVKV.get).mockImplementation(
-		async () => structuredClone(cache) ?? null,
-	)
-	vi.mocked(traverseWebDAVKV.set).mockImplementation(async (_key, value) => {
-		cache = structuredClone(value)
-		return value
-	})
-	vi.mocked(traverseWebDAVKV.unset).mockImplementation(async () => {
-		cache = undefined
-	})
 	vi.mocked(getLatestDeltaCursor).mockResolvedValue({
 		response: { cursor: 'start' },
 	})
@@ -258,7 +263,7 @@ describe('remote traversal recovery', () => {
 		const staleNote = `${folder}Stale 旧笔记 🗑️.md`
 		const freshNote = `${folder}Fresh 新笔记 🌱.md`
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -291,7 +296,7 @@ describe('remote traversal recovery', () => {
 	it('invalidates old subtree when a cached directory turns into a file in delta', async () => {
 		const nested = `${folder}Nested 子文件 📄.md`
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -350,7 +355,7 @@ describe('remote traversal recovery', () => {
 
 	it('discovers children of a new directory during incremental traversal', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -410,7 +415,7 @@ describe('remote traversal recovery', () => {
 
 	it('persists the applied delta page cursor when the following page fails', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -438,9 +443,9 @@ describe('remote traversal recovery', () => {
 		)
 	})
 
-	it('does not advance page cursor when statRemotePath fails mid-page', async () => {
+	it('does not commit a batched stat or advance the cursor when a fallback fails', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -449,17 +454,28 @@ describe('remote traversal recovery', () => {
 				[folder]: [],
 			},
 		}
-		delta([entry(specialNote, false, { isDir: false, size: 15, revision: 5 })])
+		delta([
+			entry(note, false, { isDir: false, revision: 4 }),
+			entry(specialNote, false, { isDir: false, revision: 5 }),
+		])
+		const listed = fileStatToStatModel(stat(note, false))
+		if (listed.isDir) throw new Error('Expected a file fixture')
+		vi.mocked(tryGetDirectoryFileStats).mockResolvedValueOnce(
+			new Map([[note, listed]]),
+		)
 		vi.mocked(statRemotePath).mockRejectedValueOnce(new Error('Network drop'))
 
 		await expect(traversal().traverse()).rejects.toThrow('Network drop')
+		expect(
+			vi.mocked(statRemotePath).mock.calls.map(([, , path]) => path),
+		).toEqual([specialNote])
 		expect(cache?.rootCursor).toBe('start')
 		expect(cache?.nodes[folder]).toEqual([])
 	})
 
 	it('rejects stalled delta cursor when hasMore is true', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'same-cursor',
 			queue: [],
@@ -478,7 +494,7 @@ describe('remote traversal recovery', () => {
 
 	it('uses revision short-circuit and atomic PROPFIND Depth: 0 without mixing delta.modified', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
@@ -576,7 +592,7 @@ describe('remote traversal recovery', () => {
 
 	it('preserves existing cache and cursor when getLatestDeltaCursor fails during delta reset=true', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'old-cursor',
 			queue: [],
@@ -607,7 +623,7 @@ describe('remote traversal recovery', () => {
 
 	it('throws when multi-page delta cursor cycles back to an already-seen cursor', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
@@ -636,7 +652,7 @@ describe('remote traversal recovery', () => {
 
 	it('reconciles 404 file write via parent directory instead of trusting a single 404 to delete', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
@@ -687,7 +703,6 @@ describe('remote traversal recovery', () => {
 
 	it('rebuilds on a delta reset and discards unresolved paths from the old snapshot', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -742,7 +757,6 @@ describe('remote traversal recovery', () => {
 
 	it('stops ascending when the sync root also returns 404', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -834,7 +848,7 @@ describe('remote traversal recovery', () => {
 
 	it('skips IDB persistence on zero-change incremental scans while persisting cursor-only advances once', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
@@ -842,11 +856,11 @@ describe('remote traversal recovery', () => {
 		}
 		delta([], 'start')
 		await traversal().traverse()
-		expect(traverseWebDAVKV.set).not.toHaveBeenCalled()
+		expect(cacheStore.write).not.toHaveBeenCalled()
 
 		delta([], 'advanced-cursor')
 		await traversal().traverse()
-		expect(traverseWebDAVKV.set).toHaveBeenCalledTimes(1)
+		expect(cacheStore.write).toHaveBeenCalledTimes(1)
 		expect(cache?.rootCursor).toBe('advanced-cursor')
 	})
 
@@ -863,12 +877,12 @@ describe('remote traversal recovery', () => {
 
 		const result = await traversal().traverse()
 		expect(result).toHaveLength(dirCount * 2)
-		expect(vi.mocked(traverseWebDAVKV.set).mock.calls.length).toBeLessThan(10)
+		expect(cacheStore.write.mock.calls.length).toBeLessThan(10)
 		expect(cache?.queue).toEqual([])
 		expect(Object.keys(cache?.nodes ?? {})).toHaveLength(dirCount + 1)
 
 		cache = undefined
-		vi.mocked(traverseWebDAVKV.set).mockClear()
+		cacheStore.write.mockClear()
 		let visited = 0
 		vi.mocked(getDirectoryContents).mockImplementation(async (_s, _t, path) => {
 			if (canonical(path) === canonical(root)) return dirs.map((d) => stat(d))
@@ -880,8 +894,8 @@ describe('remote traversal recovery', () => {
 		await expect(traversal().traverse()).rejects.toThrow(
 			'Transient mid-scan failure',
 		)
-		expect(traverseWebDAVKV.set).toHaveBeenCalledTimes(1)
-		const persistedCache = vi.mocked(traverseWebDAVKV.set).mock.calls[0]?.[1]
+		expect(cacheStore.write).toHaveBeenCalledTimes(1)
+		const persistedCache = cacheStore.write.mock.calls[0]?.[0]
 		expect(Object.keys(persistedCache?.nodes ?? {})).toHaveLength(25)
 		expect(persistedCache?.queue.length).toBe(dirCount - 24)
 	})
@@ -895,10 +909,11 @@ describe('remote traversal recovery', () => {
 		let reads = 0
 		const run = () =>
 			new ResumableWebDAVTraversal({
-				settings: {} as NutstoreSettings,
+				settings: endpointSettings,
 				token: 'test-token',
 				remoteBaseDir: root,
 				kvKey: 'test-cache',
+				cache: cacheStore,
 				throwIfCancelled: () => {
 					if (cancelled) throw new Error('Traversal cancelled')
 				},
@@ -925,10 +940,11 @@ describe('remote traversal recovery', () => {
 
 	it('does not write KV on cancellation before any traversal mutation occurs', async () => {
 		const cancelBeforeStart = new ResumableWebDAVTraversal({
-			settings: {} as NutstoreSettings,
+			settings: endpointSettings,
 			token: 'test-token',
 			remoteBaseDir: root,
 			kvKey: 'test-cache',
+			cache: cacheStore,
 			throwIfCancelled: () => {
 				throw new Error('Cancelled before start')
 			},
@@ -936,12 +952,12 @@ describe('remote traversal recovery', () => {
 		await expect(cancelBeforeStart.traverse()).rejects.toThrow(
 			'Cancelled before start',
 		)
-		expect(traverseWebDAVKV.set).not.toHaveBeenCalled()
+		expect(cacheStore.write).not.toHaveBeenCalled()
 	})
 
 	it('rejects non-reset delta responses missing cursor even when hasMore is false without corrupting rootCursor', async () => {
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'valid-cursor-1',
 			queue: [],
@@ -1060,7 +1076,7 @@ describe('remote traversal recovery', () => {
 		const lockedSub = `${folder}受限子目录 🔒/`
 		const lockedChild = `${lockedSub}内部笔记 📄.md`
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
@@ -1118,7 +1134,7 @@ describe('remote traversal recovery', () => {
 		const now = () => clockMs
 		const restricted = `${folder}受限笔记 🔒.md`
 		cache = {
-			schemaVersion: TRAVERSAL_CACHE_SCHEMA,
+			pendingVerification: [],
 			lastFullScanAt: clockMs,
 			rootCursor: 'valid-cursor-1',
 			queue: [],
@@ -1142,7 +1158,7 @@ describe('remote traversal recovery', () => {
 		await expect(traversal({ now }).traverse()).rejects.toThrow(
 			'Cursor service timeout',
 		)
-		expect(traverseWebDAVKV.set).not.toHaveBeenCalled()
+		expect(cacheStore.write).not.toHaveBeenCalled()
 		expect(cache?.rootCursor).toBe('valid-cursor-1')
 		expect(cache?.lastFullScanAt).toBe(1_700_000_000_000)
 		expect(cache?.nodes[root]).toHaveLength(1)

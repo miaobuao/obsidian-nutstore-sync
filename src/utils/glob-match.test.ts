@@ -1,9 +1,12 @@
+import { migrateLegacyFilterRules } from '~/migrations/synced-settings'
 import { describe, expect, it } from 'vitest'
 import GlobMatch, {
+	appendExcludePathRules,
 	compileFilterRules,
 	GlobFilterRule,
+	isFilterPathExcluded,
 	isPathIncluded,
-	migrateLegacyFilterRules,
+	toExactPathPattern,
 } from './glob-match'
 
 const options = { caseSensitive: false }
@@ -415,5 +418,95 @@ describe('disabled filter rules', () => {
 			{ expr: 'private', options, type: 'exclude', disabled: true },
 		]
 		expect(decide('private/note.md', rules)).toBe(true)
+	})
+})
+
+describe('exact-path exclude helpers', () => {
+	it('formats vault paths as root-anchored literal gitignore patterns', () => {
+		expect(toExactPathPattern('')).toBe('')
+		expect(toExactPathPattern('/')).toBe('')
+		expect(toExactPathPattern('.')).toBe('')
+		expect(toExactPathPattern('..')).toBe('')
+		expect(toExactPathPattern('notes/draft.md')).toBe('/notes/draft.md')
+		expect(toExactPathPattern('/目录 🌱/示例.md/')).toBe('/目录 🌱/示例.md')
+		expect(toExactPathPattern('章节/问题?*[1].md')).toBe(
+			'/章节/问题\\?\\*\\[1].md',
+		)
+		expect(toExactPathPattern('笔记/末尾空格  ')).toBe('/笔记/末尾空格\\ \\ ')
+		expect(toExactPathPattern('#标签/!重要 🌿.md')).toBe('/#标签/!重要 🌿.md')
+		expect(toExactPathPattern(' 前导空格.md')).toBe('/ 前导空格.md')
+		expect(toExactPathPattern('目录\\特殊字符:*?"<>|路径.md')).toBe(
+			'/目录/特殊字符:\\*\\?"<>|路径.md',
+		)
+	})
+
+	it('excludes only the exact root path without over-matching nested names or wildcards', () => {
+		const { rules, added } = appendExcludePathRules(
+			[],
+			[
+				{ path: '示例.md', isDir: false },
+				{ path: '问题?*[1]:"<>|.md', isDir: false },
+				{ path: '草稿 🌿  ', isDir: false },
+				{ path: '目录 🌱', isDir: true },
+			],
+		)
+		expect(added).toHaveLength(4)
+
+		expect(decide('示例.md', rules)).toBe(false)
+		expect(decide('子目录/示例.md', rules)).toBe(true)
+
+		expect(decide('问题?*[1]:"<>|.md', rules)).toBe(false)
+		expect(decide('问题A1:"<>|.md', rules)).toBe(true)
+		expect(decide('问题?*[2]:"<>|.md', rules)).toBe(true)
+
+		expect(decide('草稿 🌿  ', rules)).toBe(false)
+		expect(decide('草稿 🌿', rules)).toBe(true)
+
+		expect(decide('目录 🌱/', rules)).toBe(false)
+		expect(decide('目录 🌱/子笔记.md', rules)).toBe(false)
+		expect(decide('其他/目录 🌱/子笔记.md', rules)).toBe(true)
+	})
+
+	it('respects disabled rules, last-match-wins overrides, dir-only rules, and deduplication', () => {
+		const rules: GlobFilterRule[] = [
+			{ expr: '*.log', options, type: 'exclude' },
+			{ expr: 'keep.log', options, type: 'include' },
+			{ expr: '/暂存 🌿', options, type: 'exclude', disabled: true },
+			{ expr: '/目录/', options, type: 'exclude' },
+		]
+		const compiled = compileFilterRules(rules)
+
+		expect(
+			isFilterPathExcluded({ path: 'keep.log', isDir: false }, compiled),
+		).toBe(false)
+		expect(
+			isFilterPathExcluded({ path: '暂存 🌿', isDir: false }, compiled),
+		).toBe(false)
+		expect(isFilterPathExcluded({ path: '目录', isDir: true }, compiled)).toBe(
+			true,
+		)
+		expect(isFilterPathExcluded({ path: '目录' }, compiled)).toBe(false)
+		expect(isFilterPathExcluded({ path: '.' }, compiled)).toBe(false)
+
+		const result = appendExcludePathRules(rules, [
+			{ path: '' },
+			{ path: '.' },
+			{ path: 'keep.log', isDir: false },
+			{ path: '暂存 🌿', isDir: false },
+			{ path: '目录' },
+			{ path: '归档 📘', isDir: true },
+			{ path: '归档 📘/笔记.md', isDir: false },
+			{ path: '归档 📘', isDir: true },
+		])
+		expect(result.added.map((rule) => rule.expr)).toEqual([
+			'/keep.log',
+			'/暂存 🌿',
+			'/目录',
+			'/归档 📘',
+		])
+		expect(decide('keep.log', result.rules)).toBe(false)
+		expect(decide('暂存 🌿', result.rules)).toBe(false)
+		expect(decide('目录', result.rules)).toBe(false)
+		expect(decide('归档 📘/笔记.md', result.rules)).toBe(false)
 	})
 })

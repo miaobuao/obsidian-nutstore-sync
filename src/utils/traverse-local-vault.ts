@@ -9,7 +9,7 @@ import { statVaultItem } from './stat-vault-item'
 export async function traverseLocalVault(
 	vault: Vault,
 	from: string,
-	scope = new SyncScope(),
+	scope = new SyncScope([], vault.configDir),
 ): Promise<ScanSnapshot> {
 	const entries: ScanSnapshot['entries'] = []
 	const issues: ScanSnapshot['issues'] = []
