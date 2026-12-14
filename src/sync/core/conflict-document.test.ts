@@ -46,7 +46,9 @@ describe('conflict-document', () => {
 		)
 
 		expect(doc.hunkCount).toBe(2)
-		expect(assembleConflictDocument(doc, { 'hunk-0': { kind: 'left' } })).toBeNull()
+		expect(
+			assembleConflictDocument(doc, { 'hunk-0': { kind: 'left' } }),
+		).toBeNull()
 
 		const choices = new Map<string, HunkChoice>([
 			['hunk-0', { kind: 'both', order: 'right-first' }],
@@ -65,10 +67,9 @@ describe('conflict-document', () => {
 			rightLines: ['乙'],
 		}
 
-		expect(resolveHunkLines(hunk, { kind: 'both', order: 'left-first' })).toEqual([
-			'甲',
-			'乙',
-		])
+		expect(
+			resolveHunkLines(hunk, { kind: 'both', order: 'left-first' }),
+		).toEqual(['甲', '乙'])
 		expect(
 			resolveHunkLines(hunk, { kind: 'both', order: 'right-first' }),
 		).toEqual(['乙', '甲'])
@@ -93,15 +94,19 @@ describe('conflict-document', () => {
 
 		expect(result.left[0]).toEqual({ text: 'Status 状态: ', changed: false })
 		expect(result.right[0]).toEqual({ text: 'Status 状态: ', changed: false })
-		expect(result.left.some((r) => r.changed && r.text.includes('🚀'))).toBe(true)
-		expect(
-			result.right.some((r) => r.changed && r.text.includes('👨‍👩‍👧‍👦')),
-		).toBe(true)
+		expect(result.left.some((r) => r.changed && r.text.includes('🚀'))).toBe(
+			true,
+		)
+		expect(result.right.some((r) => r.changed && r.text.includes('👨‍👩‍👧‍👦'))).toBe(
+			true,
+		)
 	})
 
 	it('skips inline diffing and returns unhighlighted runs for huge hunks (>4000 tokens)', () => {
 		const bigLeft = Array.from({ length: 2200 }, (_, i) => `word${i}`).join(' ')
-		const bigRight = Array.from({ length: 2200 }, (_, i) => `item${i}`).join(' ')
+		const bigRight = Array.from({ length: 2200 }, (_, i) => `item${i}`).join(
+			' ',
+		)
 
 		const result = diffInlineRuns(bigLeft, bigRight)
 		expect(result.left).toEqual([{ text: bigLeft, changed: false }])
@@ -169,5 +174,38 @@ describe('conflict-document', () => {
 				},
 			),
 		).toBe('更新后的序言 🌿\n基准版\n润色后的中段\n结尾 🚀')
+	})
+
+	it('preserves CJK surrogate pairs, ZWJ emoji sequences, keycaps, and combining marks on grapheme boundaries', () => {
+		const res = diffInlineRuns(
+			'𠮷野家 👨‍👩‍👧‍👦 e\u0301 1️⃣ 旧',
+			'𠮷野家 👨‍👩‍👧‍👧 e\u0301 2️⃣ 新',
+		)
+		const allSegments = [...res.left, ...res.right].map((run) => run.text)
+		for (const segment of allSegments) {
+			// Must never leave lone UTF-16 surrogates or orphaned combining/ZWJ pieces when changed runs exist.
+			for (let i = 0; i < segment.length; i += 1) {
+				const code = segment.charCodeAt(i)
+				if (code >= 0xd800 && code <= 0xdbff) {
+					const next = segment.charCodeAt(i + 1)
+					expect(next >= 0xdc00 && next <= 0xdfff).toBe(true)
+					i += 1
+				} else {
+					expect(code >= 0xdc00 && code <= 0xdfff).toBe(false)
+				}
+			}
+		}
+		expect(res.left.some((run) => run.changed && run.text.includes('👨‍👩‍👧‍👦'))).toBe(
+			true,
+		)
+		expect(
+			res.right.some((run) => run.changed && run.text.includes('👨‍👩‍👧‍👧')),
+		).toBe(true)
+		expect(res.left.map((run) => run.text).join('')).toBe(
+			'𠮷野家 👨‍👩‍👧‍👦 e\u0301 1️⃣ 旧',
+		)
+		expect(res.right.map((run) => run.text).join('')).toBe(
+			'𠮷野家 👨‍👩‍👧‍👧 e\u0301 2️⃣ 新',
+		)
 	})
 })

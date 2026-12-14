@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { parsePropfindXml } from '~/api/webdav'
 import { hasKnownFileSize } from '~/model/stat.model'
 import { SyncMode } from '~/settings'
-import { blobStore } from '~/storage/blob'
-import type { SyncRecord } from '~/storage/sync-record'
+import { SyncLocalState } from '~/storage/sync-state'
+import { SyncRecord } from '~/storage/sync-record'
 import { buildConflictCopyPath } from '~/sync/core/conflict-copy'
 import { areLooseEqualFiles } from '~/sync/core/loose-equality'
 import ConflictResolveTask, {
@@ -22,6 +22,15 @@ import { MemoryWebDAV } from '@test/harness/memory-webdav'
 
 const REMOTE_BASE_DIR = '/Vault'
 const logger = { info() {}, debug() {}, warn() {}, error() {} }
+const records = (vault: MemoryVault) =>
+	new SyncRecord(
+		new SyncLocalState(
+			vault.vault,
+			'账号🌱',
+			'https://example.test/dav',
+			REMOTE_BASE_DIR,
+		),
+	)
 
 describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFIND size', () => {
 	it('excludes workspace-mobile.json and workspace.json case-insensitively in custom CJK/Emoji configDir', () => {
@@ -70,7 +79,7 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 		const task = new ConflictResolveTask({
 			vault: vault.vault,
 			webdav: remote.client,
-			syncRecord: {} as SyncRecord,
+			syncRecord: records(vault),
 			logger,
 			remoteBaseDir: REMOTE_BASE_DIR,
 			localPath: filePath,
@@ -114,7 +123,7 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 		const task = new ConflictResolveTask({
 			vault: vault.vault,
 			webdav: remote.client,
-			syncRecord: {} as SyncRecord,
+			syncRecord: records(vault),
 			logger,
 			remoteBaseDir: REMOTE_BASE_DIR,
 			localPath: path,
@@ -144,7 +153,8 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 			null,
 			2,
 		)
-		const corruptBase = await blobStore.store(
+		const syncRecord = records(vault)
+		const corruptBase = await syncRecord.storage.storeBase(
 			new Uint8Array([0xff, 0xfe, 0x80]).buffer,
 		)
 
@@ -154,7 +164,7 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 		const task = new ConflictResolveTask({
 			vault: vault.vault,
 			webdav: remote.client,
-			syncRecord: {} as SyncRecord,
+			syncRecord,
 			logger,
 			remoteBaseDir: REMOTE_BASE_DIR,
 			localPath: filePath,
@@ -178,7 +188,7 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 					mtime: clock.now() - 5000,
 					etag: 'old-etag',
 				},
-				base: { key: corruptBase.key },
+				base: { key: corruptBase },
 			},
 		})
 
@@ -264,7 +274,7 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 		const task = new ConflictResolveTask({
 			vault: vault.vault,
 			webdav: remote.client,
-			syncRecord: {} as SyncRecord,
+			syncRecord: records(vault),
 			logger,
 			remoteBaseDir: REMOTE_BASE_DIR,
 			localPath: filePath,

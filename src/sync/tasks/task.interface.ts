@@ -15,6 +15,7 @@ export interface BaseTaskOptions {
 	localPath: string
 	syncRecord: SyncRecord
 	logger: SyncLogger
+	isDir?: boolean
 }
 
 /**
@@ -70,6 +71,14 @@ export abstract class BaseTask {
 		return this.options.syncRecord
 	}
 
+	protected get digestOptions() {
+		return {
+			configDir: this.vault.configDir,
+			storeBase: (bytes: ArrayBuffer) =>
+				this.syncRecord.storage.storeBase(bytes),
+		}
+	}
+
 	get webdav() {
 		return this.options.webdav
 	}
@@ -97,7 +106,13 @@ export abstract class BaseTask {
 	 * it claims the whole subtree; only non-destructive tasks narrow this.
 	 */
 	get scopeTargets(): ScopeTarget[] {
-		return [{ path: this.localPath, subtree: true, isDir: false }]
+		return [
+			{
+				path: this.localPath,
+				subtree: true,
+				isDir: this.options.isDir === true,
+			},
+		]
 	}
 
 	abstract exec(): MaybePromise<TaskResult>

@@ -1,6 +1,5 @@
 import { hasKnownFileSize, StatModel } from '~/model/stat.model'
 import { SyncRecordModel } from '~/model/sync-record.model'
-import { blobStore } from '~/storage/blob'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { matchMergeEngine } from '../core/merge-engines/router'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
@@ -117,7 +116,7 @@ export default class ConflictResolveTask extends BaseTask {
 				const digest = await computeBufferDigest(
 					new ArrayBuffer(0),
 					this.localPath,
-					{ configDir: this.vault.configDir },
+					this.digestOptions,
 				)
 				return {
 					success: true,
@@ -204,9 +203,11 @@ export default class ConflictResolveTask extends BaseTask {
 						receipt: { kind: 'unverified' },
 					} as const
 				}
-				const digest = await computeBufferDigest(localContent, this.localPath, {
-					configDir: this.vault.configDir,
-				})
+				const digest = await computeBufferDigest(
+					localContent,
+					this.localPath,
+					this.digestOptions,
+				)
 				return {
 					success: true,
 					receipt: {
@@ -243,6 +244,7 @@ export default class ConflictResolveTask extends BaseTask {
 				localPath: this.localPath,
 				remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
 				expectedEtag: remote.etag,
+				verifyLocalWrite: 'bytes',
 				mobileAppDownloadFileChunkSize:
 					this.options.mobileAppDownloadFileChunkSize,
 			})
@@ -261,9 +263,7 @@ export default class ConflictResolveTask extends BaseTask {
 			const digest = await computeBufferDigest(
 				downloaded.bytes,
 				this.localPath,
-				{
-					configDir: this.vault.configDir,
-				},
+				this.digestOptions,
 			)
 			return {
 				success: true,
@@ -340,7 +340,7 @@ export default class ConflictResolveTask extends BaseTask {
 			let baseBlob: Blob | null = null
 			const baseKey = record?.base?.key
 			if (baseKey) {
-				baseBlob = await blobStore.get(baseKey)
+				baseBlob = await this.syncRecord.storage.getBase(baseKey)
 			}
 
 			const maxLocalRemergeAttempts = 2
@@ -382,9 +382,7 @@ export default class ConflictResolveTask extends BaseTask {
 					const digest = await computeBufferDigest(
 						localBuffer,
 						this.localPath,
-						{
-							configDir: this.vault.configDir,
-						},
+						this.digestOptions,
 					)
 					return {
 						success: true,
@@ -442,6 +440,7 @@ export default class ConflictResolveTask extends BaseTask {
 							remoteBuffer,
 						},
 						this.options.allowsCopyPath,
+						this.syncRecord.storage,
 					)
 					if (
 						mergeResult?.segments &&
@@ -470,7 +469,9 @@ export default class ConflictResolveTask extends BaseTask {
 				// write raw remote bytes only if local has not changed during fetch/merge.
 				if (mergeResult.isIdentical || mergedText === remoteText) {
 					// Write raw remote bytes so UTF-8 BOM or non-canonical byte sequences stay byte-identical.
-					await writeLocalBinary(this.vault, this.localPath, remoteBuffer)
+					await writeLocalBinary(this.vault, this.localPath, remoteBuffer, {
+						verify: 'bytes',
+					})
 					const localAfter = await statVaultItem(this.vault, this.localPath)
 					if (
 						!pinnedRemote.etag ||
@@ -486,9 +487,7 @@ export default class ConflictResolveTask extends BaseTask {
 					const digest = await computeBufferDigest(
 						remoteBuffer,
 						this.localPath,
-						{
-							configDir: this.vault.configDir,
-						},
+						this.digestOptions,
 					)
 					return {
 						success: true,
@@ -529,7 +528,9 @@ export default class ConflictResolveTask extends BaseTask {
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					await writeLocalBinary(this.vault, this.localPath, uploadBytes)
+					await writeLocalBinary(this.vault, this.localPath, uploadBytes, {
+						verify: 'bytes',
+					})
 					const localAfter = await statVaultItem(this.vault, this.localPath)
 					if (
 						!localAfter ||
@@ -570,9 +571,7 @@ export default class ConflictResolveTask extends BaseTask {
 					const digest = await computeBufferDigest(
 						uploadBytes,
 						this.localPath,
-						{
-							configDir: this.vault.configDir,
-						},
+						this.digestOptions,
 					)
 					return {
 						success: true,

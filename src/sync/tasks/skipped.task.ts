@@ -47,7 +47,13 @@ export type SkippedTaskOptions = BaseTaskOptions & SkippedTaskReasonOptions
 export default class SkippedTask extends BaseTask {
 	/** Touches only the record or nothing at all, never the subtree. */
 	override get scopeTargets(): ScopeTarget[] {
-		return [{ path: this.localPath, subtree: false, isDir: false }]
+		return [
+			{
+				path: this.localPath,
+				subtree: false,
+				isDir: this.options.isDir === true,
+			},
+		]
 	}
 
 	constructor(readonly options: SkippedTaskOptions) {

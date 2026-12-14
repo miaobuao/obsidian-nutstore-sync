@@ -1,14 +1,7 @@
 import { Vault } from 'obsidian'
 import { SyncScope } from '~/sync/scope'
-import type { NutstoreSettings } from '~/settings'
-import { SyncRecord } from '~/storage/sync-record'
-import {
-	ConfigDirSyncMode,
-	computeEffectiveFilterRulesFromParts,
-} from '~/utils/config-dir-rules'
-import { GlobFilterRule } from '~/utils/glob-match'
+import type { EffectiveFilterRules } from '~/utils/config-dir-rules'
 import { traverseLocalVault } from '~/utils/traverse-local-vault'
-import { isSyncCacheLocalPath } from '~/utils/sync-cache-file'
 import AbstractFileSystem from './fs.interface'
 import completeLossDir from './utils/complete-loss-dir'
 
@@ -17,41 +10,23 @@ export class LocalVaultFileSystem implements AbstractFileSystem {
 	constructor(
 		private readonly options: {
 			vault: Vault
-			syncRecord: SyncRecord
-			filterRules?: {
-				rules: GlobFilterRule[]
-				configDir?: string
-				configDirSyncMode?: ConfigDirSyncMode
-			}
-			settings?: NutstoreSettings
+			filterRules: EffectiveFilterRules
 		},
 	) {}
 
 	async walk() {
-		const settings = this.options.filterRules
-			? undefined
-			: this.options.settings
-		const filterRules =
-			this.options.filterRules ??
-			(settings
-				? computeEffectiveFilterRulesFromParts(
-						this.options.vault.configDir,
-						settings.configDirSyncMode ?? 'none',
-						settings.filterRules,
-					)
-				: undefined)
-
-		this.scope = new SyncScope(filterRules?.rules)
+		this.scope = new SyncScope(
+			this.options.filterRules.rules,
+			this.options.filterRules.configDir,
+		)
 		const snapshot = await traverseLocalVault(
 			this.options.vault,
 			this.options.vault.getRoot().path,
 			this.scope,
 		)
 		const stats = snapshot.entries
-		const includedStats = stats.filter(
-			(stat) =>
-				!isSyncCacheLocalPath(stat.path, this.options.vault.configDir) &&
-				this.scope.matchesRules(stat.path, stat.isDir),
+		const includedStats = stats.filter((stat) =>
+			this.scope.matchesRules(stat.path, stat.isDir),
 		)
 		const completeStats = completeLossDir(stats, includedStats)
 		const completeStatPaths = new Set(completeStats.map((s) => s.path))

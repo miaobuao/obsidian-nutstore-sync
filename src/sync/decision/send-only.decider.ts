@@ -24,6 +24,8 @@ import {
 	collectWalkPaths,
 	shouldCreateCleanRecordTask,
 } from '../core/record-cleanup'
+import MoveRemoteTask from '../tasks/move-remote.task'
+import PushTask from '../tasks/push.task'
 import { SkipReason } from '../tasks/skipped.task'
 import { BaseTask } from '../tasks/task.interface'
 import {
@@ -100,7 +102,11 @@ export async function sendOnlyDecider(
 	if (mode.overrideChanges) {
 		for (const [path, local] of localStatsMap) {
 			const remote = remoteStatsMap.get(path)
-			if (!remote || local.isDir === remote.isDir || collisions.isBlocked(path)) {
+			if (
+				!remote ||
+				local.isDir === remote.isDir ||
+				collisions.isBlocked(path)
+			) {
 				continue
 			}
 			const blocked =
@@ -384,7 +390,7 @@ export async function sendOnlyDecider(
 	// * clean orphaned records (both local and remote deleted)
 	const localAllPaths = collectWalkPaths(localStats)
 	const remoteAllPaths = collectWalkPaths(remoteStats)
-	for (const [recordPath] of syncRecords) {
+	for (const [recordPath, record] of syncRecords) {
 		if (collisions.isBlocked(recordPath)) {
 			continue
 		}
@@ -396,6 +402,7 @@ export async function sendOnlyDecider(
 					remotePath: recordPath,
 					localPath: recordPath,
 					remoteBaseDir,
+					isDir: record.local.isDir || record.remote.isDir,
 				}),
 			)
 		}
@@ -407,7 +414,10 @@ export async function sendOnlyDecider(
 			continue
 		}
 		const localPath = remotePathToLocalPath(remoteBaseDir, remote.path)
-		if (collisions.isBlocked(localPath)) {
+		if (
+			collisions.isBlocked(localPath) ||
+			isBlockedReplacementDescendant(localPath)
+		) {
 			continue
 		}
 		const local = localStatsMap.get(localPath)
@@ -442,6 +452,7 @@ export async function sendOnlyDecider(
 								localPath,
 								remotePath: remote.path,
 								remoteBaseDir,
+								isDir: true,
 								reason: SkipReason.FolderContainsIgnoredItems,
 								ignoredPaths,
 							}),
@@ -459,6 +470,7 @@ export async function sendOnlyDecider(
 								localPath: remote.path,
 								remotePath: remote.path,
 								remoteBaseDir,
+								isDir: true,
 							}),
 						)
 					}
@@ -487,6 +499,7 @@ export async function sendOnlyDecider(
 							localPath,
 							remotePath: remote.path,
 							remoteBaseDir,
+							isDir: true,
 							reason: SkipReason.FolderContainsIgnoredItems,
 							ignoredPaths,
 						}),
@@ -503,6 +516,7 @@ export async function sendOnlyDecider(
 						localPath: remote.path,
 						remotePath: remote.path,
 						remoteBaseDir,
+						isDir: true,
 					}),
 				)
 				continue
@@ -537,6 +551,7 @@ export async function sendOnlyDecider(
 							localPath,
 							remotePath: remote.path,
 							remoteBaseDir,
+							isDir: true,
 							reason: SkipReason.FolderContainsIgnoredItems,
 							ignoredPaths,
 						}),
@@ -554,6 +569,7 @@ export async function sendOnlyDecider(
 						localPath: remote.path,
 						remotePath: remote.path,
 						remoteBaseDir,
+						isDir: true,
 					}),
 				)
 			} else {
@@ -568,6 +584,7 @@ export async function sendOnlyDecider(
 						localPath,
 						remotePath: remote.path,
 						remoteBaseDir,
+						isDir: true,
 						reason: SkipReason.DeletedLocallyButChangedRemotely,
 					}),
 				)
@@ -580,14 +597,22 @@ export async function sendOnlyDecider(
 		if (!local.isDir) {
 			continue
 		}
-		if (collisions.isBlocked(local.path)) {
+		if (
+			collisions.isBlocked(local.path) ||
+			isBlockedReplacementDescendant(local.path)
+		) {
 			continue
 		}
 		const remote = remoteStatsMap.get(local.path)
 
 		if (!remote) {
 			const folderRecord = syncRecords.get(local.path)
-			if (folderRecord && !mode.overrideChanges) {
+			const hasPendingDescendantWrite = tasks.some(
+				(task) =>
+					(task instanceof PushTask || task instanceof MoveRemoteTask) &&
+					isSub(local.path, task.localPath),
+			)
+			if (folderRecord && !mode.overrideChanges && !hasPendingDescendantWrite) {
 				logger.debug({
 					reason: 'preserve remote folder deletion until override',
 					localPath: local.path,

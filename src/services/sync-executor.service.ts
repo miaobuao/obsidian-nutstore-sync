@@ -100,7 +100,7 @@ export default class SyncExecutorService extends BaseService {
 
 			if (
 				options.mode === SyncStartMode.MANUAL_SYNC &&
-				(this.plugin.settings.configDirSyncMode ?? 'none') === 'all'
+				this.plugin.settings.configDirSyncMode === 'all'
 			) {
 				const configDir = this.plugin.app.vault.configDir
 				const pruningRule = getConfigDirPruningRule(
@@ -130,7 +130,7 @@ export default class SyncExecutorService extends BaseService {
 				confirmBeforeSync: this.plugin.settings.confirmBeforeSync,
 				confirmBeforeDeleteInAutoSync:
 					this.plugin.settings.confirmBeforeDeleteInAutoSync,
-				configDirSyncMode: this.plugin.settings.configDirSyncMode ?? 'none',
+				configDirSyncMode: this.plugin.settings.configDirSyncMode,
 			})
 
 			await scope.wait(
@@ -141,19 +141,29 @@ export default class SyncExecutorService extends BaseService {
 			)
 			scope.check()
 
-			const token = await scope.wait(this.plugin.getToken())
+			const settings = { ...this.plugin.settings }
+			const connection = this.plugin.getConnectionSnapshot(settings)
+			const remoteBaseDir = this.plugin.remoteBaseDir
+			const token = await scope.wait(this.plugin.getToken(connection))
 			check()
-			const remoteAccountId = await scope.wait(this.plugin.getRemoteAccountId())
+			const remoteAccountId = await scope.wait(
+				this.plugin.getRemoteAccountId(connection),
+			)
 			check()
-			const webdav = await this.plugin.sync.webdav.createWebDAVClient(check)
+			const webdav = await this.plugin.sync.webdav.createWebDAVClient(
+				check,
+				connection,
+			)
 			check()
 			const sync = new NutstoreSync(this.plugin, {
 				conflictStrategy,
 				vault: guardVault(this.plugin.app.vault, check, scope.track),
+				stateVault: guardVault(this.plugin.app.vault, scope.check, scope.track),
 				signal: cancellation.signal,
 				token,
 				remoteAccountId,
-				remoteBaseDir: this.plugin.remoteBaseDir,
+				remoteBaseDir,
+				settings,
 				webdav,
 			})
 
@@ -167,6 +177,7 @@ export default class SyncExecutorService extends BaseService {
 
 			return (
 				result.completed &&
+				result.failedCount === 0 &&
 				!scope.signal.aborted &&
 				!cancellation.signal.aborted
 			)
@@ -183,15 +194,11 @@ export default class SyncExecutorService extends BaseService {
 			subscription.unsubscribe()
 			scope.signal.removeEventListener('abort', cancel)
 			this.inFlight = false
-			if (
-				result?.completed &&
-				!scope.signal.aborted &&
-				!cancellation.signal.aborted
-			) {
-				if (result.shouldReloadSettings) {
+			if (!scope.signal.aborted) {
+				if (result?.shouldReloadSettings) {
 					this.plugin.settingsService.scheduleReloadSettingsFromDisk()
 				}
-				if (result.ranTasks) {
+				if (result?.ranTasks) {
 					await this.plugin.sync.gc.runBlobGc().catch((error) => {
 						logger.error('Error running auto GC after sync end:', error)
 					})

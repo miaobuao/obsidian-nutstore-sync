@@ -88,12 +88,15 @@ describe('path classification', () => {
 		const traversal = getConfigDirSystemTraversalRules(config).map(
 			({ expr }) => expr,
 		)
-		for (const file of ['main.js', 'manifest.json', 'styles.css']) {
+		for (const file of ['main.js', 'manifest.json', 'styles.css', '.local']) {
 			const path = `${pluginDir}/${file}`
 			expect(classifyPath(path, config).kind).toBe('system-opaque')
 			expect(isPathIncluded(path, compiled)).toBe(false)
 			expect(traversal).toContain(path)
 		}
+		expect(isPathIncluded(`${pluginDir}/.local/状态 🌱.json`, compiled)).toBe(
+			false,
+		)
 		expect(isPathIncluded(`${pluginDir}/data.json`, compiled)).toBe(true)
 	})
 })

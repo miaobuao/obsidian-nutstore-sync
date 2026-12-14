@@ -68,9 +68,11 @@ export default class PushTask extends BaseTask {
 						receipt: { kind: 'unverified' },
 					} as const
 				}
-				const digest = await computeBufferDigest(content, this.localPath, {
-					configDir: this.vault.configDir,
-				})
+				const digest = await computeBufferDigest(
+					content,
+					this.localPath,
+					this.digestOptions,
+				)
 				return {
 					success: true,
 					receipt: {

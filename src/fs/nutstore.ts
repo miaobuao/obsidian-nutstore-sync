@@ -1,21 +1,14 @@
-import { Vault } from 'obsidian'
 import { isAbsolute, join, normalize } from 'path-browserify'
 import type { StatModel } from '~/model/stat.model'
 import type { NutstoreSettings } from '~/settings'
-import {
-	ConfigDirSyncMode,
-	computeEffectiveFilterRulesFromParts,
-} from '~/utils/config-dir-rules'
-import { getTraversalWebDAVDBKey } from '~/utils/get-db-key'
+import type { EffectiveFilterRules } from '~/utils/config-dir-rules'
+import type { SyncLocalState } from '~/storage/sync-state'
 import {
 	compileFilterRules,
 	createPathInclusionChecker,
-	GlobFilterRule,
 } from '~/utils/glob-match'
 import { isSub } from '~/utils/is-sub'
 import { stdRemotePath } from '~/utils/std-remote-path'
-import { isSyncCacheLocalPath } from '~/utils/sync-cache-file'
-import { getNutstoreDavEndpoint } from '~/utils/nutstore-endpoints'
 import type { ScanIssue } from '~/sync/scope'
 import {
 	ResumableWebDAVTraversal,
@@ -29,16 +22,12 @@ export class NutstoreFileSystem implements AbstractFileSystem {
 
 	constructor(
 		private options: {
-			vault: Vault
 			settings: NutstoreSettings
 			token: string
 			remoteAccountId: string
 			remoteBaseDir: string
-			filterRules?: {
-				rules: GlobFilterRule[]
-				configDir?: string
-				configDirSyncMode?: ConfigDirSyncMode
-			}
+			localState: SyncLocalState
+			filterRules: EffectiveFilterRules
 			onTraversalProgress?: (progress: WebDAVTraversalProgress) => void
 			throwIfCancelled?: () => void
 		},
@@ -50,11 +39,8 @@ export class NutstoreFileSystem implements AbstractFileSystem {
 			settings: this.options.settings,
 			token: this.options.token,
 			remoteBaseDir: this.options.remoteBaseDir,
-			kvKey: await getTraversalWebDAVDBKey(
-				this.options.remoteAccountId,
-				getNutstoreDavEndpoint(this.options.settings),
-				this.options.remoteBaseDir,
-			),
+			kvKey: this.options.localState.traversal.path,
+			cache: this.options.localState.traversal,
 			onProgress: this.options.onTraversalProgress,
 			throwIfCancelled: this.options.throwIfCancelled,
 		})
@@ -65,9 +51,6 @@ export class NutstoreFileSystem implements AbstractFileSystem {
 		for (const entry of traversal.getUnreadableEntries()) {
 			const localPath = toLocalPath(base, entry.path)
 			if (localPath === undefined) continue
-			if (isSyncCacheLocalPath(localPath, this.options.vault.configDir)) {
-				continue
-			}
 			this.issues.push({
 				path: localPath,
 				operation: entry.operation,
@@ -93,26 +76,12 @@ export class NutstoreFileSystem implements AbstractFileSystem {
 		}
 		const stats = [...statsByLocalPath.values()]
 
-		const settings = this.options.filterRules
-			? undefined
-			: this.options.settings
-		const filterRules =
-			this.options.filterRules ??
-			(settings
-				? computeEffectiveFilterRulesFromParts(
-						this.options.vault.configDir,
-						settings.configDirSyncMode ?? 'none',
-						settings.filterRules,
-					)
-				: undefined)
 		const checkIncluded = createPathInclusionChecker(
-			compileFilterRules(filterRules?.rules),
+			compileFilterRules(this.options.filterRules.rules),
 		)
 
-		const includedStats = stats.filter(
-			(stat) =>
-				!isSyncCacheLocalPath(stat.path, this.options.vault.configDir) &&
-				checkIncluded(stat.path, stat.isDir),
+		const includedStats = stats.filter((stat) =>
+			checkIncluded(stat.path, stat.isDir),
 		)
 		const completeStats = completeLossDir(stats, includedStats)
 		const completeStatPaths = new Set(completeStats.map((s) => s.path))

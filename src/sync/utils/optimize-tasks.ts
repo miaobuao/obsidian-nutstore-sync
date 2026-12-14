@@ -26,19 +26,28 @@ function mergeCleanRecordTasks(tasks: CleanRecordTask[]): CleanRecordTask[] {
 			merged.push(group[0])
 			continue
 		}
-		const uniquePaths = new Set<string>()
+		const uniqueTargets = new Map<string, boolean>()
 		for (const task of group) {
-			for (const p of task.getAllPaths()) {
-				uniquePaths.add(p)
+			for (const target of task.scopeTargets) {
+				uniqueTargets.set(
+					target.path,
+					uniqueTargets.get(target.path) || target.isDir,
+				)
 			}
 		}
-		const [firstPath, ...additionalPaths] = uniquePaths
+		const entries = [...uniqueTargets.entries()]
+		const [firstPath, firstIsDir] = entries[0]
+		const additionalTargets = entries
+			.slice(1)
+			.map(([path, isDir]) => ({ path, isDir }))
 		merged.push(
 			new CleanRecordTask({
 				...group[0].options,
 				localPath: firstPath,
 				remotePath: firstPath,
-				additionalPaths,
+				isDir: firstIsDir,
+				additionalPaths: additionalTargets.map((target) => target.path),
+				additionalTargets,
 			}),
 		)
 	}
@@ -58,8 +67,9 @@ function overlapsPath(a: string, b: string): boolean {
  * 1. Pre-write remote deletions (file/folder type replacements that do not cover any move source)
  * 2. Merged remote directory creations (ensuring move/push parents exist)
  * 3. Remote file moves (before old parent folders are deleted)
- * 4. Remaining tasks (push, pull, conflict, local mkdir, local delete, merged clean-record, etc.)
- * 5. Merged post-move remote deletions (empty old directories and deleted files)
+ * 4. Post-move / pre-write remote deletions (write targets that covered a move source)
+ * 5. Remaining tasks (push, pull, conflict, local mkdir, local delete, merged clean-record, etc.)
+ * 6. Merged post-move remote deletions (empty old directories and deleted files)
  */
 export function optimizeTasksForExecution(
 	tasks: readonly BaseTask[],
@@ -125,6 +135,7 @@ export function optimizeTasksForExecution(
 	const activeMoveSources = moveRemoteTasks.map((t) => t.fromLocalPath)
 
 	const preRemoveRemoteTasks: RemoveRemoteTask[] = []
+	const midRemoveRemoteTasks: RemoveRemoteTask[] = []
 	const postRemoveRemoteTasks: RemoveRemoteTask[] = []
 	for (const removeTask of safeRemoveRemoteTasks) {
 		const touchesWriteTarget = writeTargetPaths.some((target) =>
@@ -135,6 +146,8 @@ export function optimizeTasksForExecution(
 		)
 		if (touchesWriteTarget && !coversMoveSource) {
 			preRemoveRemoteTasks.push(removeTask)
+		} else if (touchesWriteTarget && coversMoveSource) {
+			midRemoveRemoteTasks.push(removeTask)
 		} else {
 			postRemoveRemoteTasks.push(removeTask)
 		}
@@ -143,6 +156,8 @@ export function optimizeTasksForExecution(
 	const mergedPreRemoveRemoteTasks =
 		mergeRemoveRemoteTasks(preRemoveRemoteTasks)
 	const mergedMkdirTasks = mergeMkdirTasks(mkdirTasks)
+	const mergedMidRemoveRemoteTasks =
+		mergeRemoveRemoteTasks(midRemoveRemoteTasks)
 	const mergedCleanRecordTasks = mergeCleanRecordTasks(cleanRecordTasks)
 	const mergedPostRemoveRemoteTasks = mergeRemoveRemoteTasks(
 		postRemoveRemoteTasks,
@@ -170,6 +185,7 @@ export function optimizeTasksForExecution(
 		...mergedPreRemoveRemoteTasks,
 		...mergedMkdirTasks,
 		...moveRemoteTasks,
+		...mergedMidRemoveRemoteTasks,
 		...prePullRemoveLocalTasks,
 		...remainingOtherTasks,
 		...mergedCleanRecordTasks,

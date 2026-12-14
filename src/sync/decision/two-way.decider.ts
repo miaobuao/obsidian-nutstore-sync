@@ -90,20 +90,29 @@ export async function twoWayDecider(
 	let plannedTargets: Set<string> | undefined
 	let remoteSpellings: Map<string, string | null> | undefined
 	const allowsCopyPath = (path: string) => {
-		plannedTargets ??= new Set(tasks.flatMap((task) =>
-			task instanceof NoopTask ? [] : task.scopeTargets.map((target) => getPathCollisionKey(target.path)),
-		))
+		plannedTargets ??= new Set(
+			tasks.flatMap((task) =>
+				task instanceof NoopTask
+					? []
+					: task.scopeTargets.map((target) => getPathCollisionKey(target.path)),
+			),
+		)
 		if (!remoteSpellings) {
 			remoteSpellings = new Map()
 			for (const { stat } of remoteStats) {
 				const key = getPathCollisionKey(stat.path)
 				const previous = remoteSpellings.get(key)
-				remoteSpellings.set(key, previous === undefined || previous === stat.path ? stat.path : null)
+				remoteSpellings.set(
+					key,
+					previous === undefined || previous === stat.path ? stat.path : null,
+				)
 			}
 		}
 		const key = getPathCollisionKey(path)
 		const spelling = remoteSpellings.get(key)
-		return !plannedTargets.has(key) && (spelling === undefined || spelling === path)
+		return (
+			!plannedTargets.has(key) && (spelling === undefined || spelling === path)
+		)
 	}
 	appendCollisionSkipTasks(collisions, input, tasks)
 	const removeRemoteFolderTasks: BaseTask[] = []
@@ -608,6 +617,7 @@ export async function twoWayDecider(
 					remotePath: recordPath,
 					localPath: recordPath,
 					remoteBaseDir,
+					isDir: record.local.isDir || record.remote.isDir,
 				}),
 			)
 		}
@@ -694,6 +704,7 @@ export async function twoWayDecider(
 						localPath,
 						remotePath: remote.path,
 						remoteBaseDir,
+						isDir: true,
 						reason: SkipReason.FolderContainsIgnoredItems,
 						ignoredPaths,
 					}),
@@ -716,6 +727,7 @@ export async function twoWayDecider(
 					localPath: remote.path,
 					remotePath: remote.path,
 					remoteBaseDir,
+					isDir: true,
 				}),
 			)
 			continue
@@ -840,6 +852,7 @@ export async function twoWayDecider(
 							localPath: local.path,
 							remotePath: local.path,
 							remoteBaseDir,
+							isDir: true,
 							reason: SkipReason.FolderContainsIgnoredItems,
 							ignoredPaths,
 						}),
@@ -863,6 +876,7 @@ export async function twoWayDecider(
 						remotePath: local.path,
 						remoteBaseDir,
 						recursive: true,
+						isDir: true,
 					}),
 				)
 			} else {

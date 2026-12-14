@@ -3,7 +3,9 @@ import { IN_DEV } from '~/consts'
 import { emitGcProgress } from '~/events/gc-progress'
 import { onStopGc } from '~/events/gc-stop'
 import i18n from '~/i18n'
-import { blobKV, syncRecordKV } from '~/storage/kv'
+import { SyncLocalState } from '~/storage/sync-state'
+import { guardVault } from '~/modules/guard-io'
+import { isAbortError } from '~/utils/abort'
 import { AsyncMutex } from '~/utils/async-lock'
 import logger from '~/utils/logger'
 import { BaseService } from './service.interface'
@@ -38,6 +40,14 @@ export default class GcService extends BaseService {
 		await this.lock.waitForUnlock()
 	}
 
+	async runCacheMaintenance<T>(maintain: () => Promise<T>): Promise<T> {
+		if (this.lock.isLocked())
+			throw new Error(i18n.t('settings.cache.gcBlockedByGc'))
+		if (this.plugin.sync.executor.isRunning())
+			throw new Error(i18n.t('settings.cache.gcBlockedBySync'))
+		return this.lock.runExclusive(maintain)
+	}
+
 	async runBlobGc(): Promise<GcRunResult> {
 		if (!this.plugin.sync.lifecycle.active)
 			return { ok: false, reason: 'cancelled' }
@@ -64,19 +74,27 @@ export default class GcService extends BaseService {
 		try {
 			const start = window.performance?.now?.() ?? Date.now()
 			let stoppedEarly = false
-			const deletedCount = await collectBlobGarbage(emitGcProgress, () => {
-				if (this.stopRequested || scope.signal.aborted) {
-					stoppedEarly = true
-					return true
-				}
-				return false
-			})
+			const storage = await scope.wait(
+				SyncLocalState.forPlugin(
+					this.plugin,
+					guardVault(this.plugin.app.vault, scope.check, scope.track),
+				),
+			)
+			const deletedCount = await scope.wait(
+				storage.collectBases(emitGcProgress, () => {
+					if (this.stopRequested || scope.signal.aborted) {
+						stoppedEarly = true
+						return true
+					}
+					return false
+				}),
+			)
 			const durationMs = (window.performance?.now?.() ?? Date.now()) - start
 			logger.debug('Blob GC completed', {
 				deletedCount,
 				durationMs: Number(durationMs.toFixed(2)),
 			})
-			if (stoppedEarly) {
+			if (stoppedEarly || scope.signal.aborted) {
 				return {
 					ok: false,
 					reason: 'cancelled',
@@ -86,46 +104,18 @@ export default class GcService extends BaseService {
 				ok: true,
 				deletedCount,
 			}
+		} catch (error) {
+			if (scope.signal.aborted || isAbortError(error)) {
+				return {
+					ok: false,
+					reason: 'cancelled',
+				}
+			}
+			throw error
 		} finally {
 			this.stopRequested = false
 			stopSub.unsubscribe()
 			release()
 		}
 	}
-}
-
-export async function collectBlobGarbage(
-	onProgress?: (current: number, total: number) => void,
-	shouldStop?: () => boolean,
-): Promise<number> {
-	const usedKeys = new Set<string>()
-	const namespaceKeys = await syncRecordKV.keys()
-	for (const ns of namespaceKeys) {
-		const recordMap = await syncRecordKV.get(ns)
-		if (!recordMap) continue
-		for (const record of recordMap.values()) {
-			if (record.base?.key) {
-				usedKeys.add(record.base.key)
-			}
-			if (record.conflictBase?.key) {
-				usedKeys.add(record.conflictBase.key)
-			}
-		}
-	}
-
-	const allBlobKeys = await blobKV.keys()
-	const total = allBlobKeys.length
-	let deletedCount = 0
-	for (let i = 0; i < allBlobKeys.length; i++) {
-		if (shouldStop?.()) {
-			break
-		}
-		const key = allBlobKeys[i]
-		if (!usedKeys.has(key)) {
-			await blobKV.unset(key)
-			deletedCount++
-		}
-		onProgress?.(i + 1, total)
-	}
-	return deletedCount
 }

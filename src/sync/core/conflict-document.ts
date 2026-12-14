@@ -28,8 +28,7 @@ export type HunkChoiceMap =
 	| Readonly<Record<string, HunkChoice | undefined>>
 
 export type CommonEditMap =
-	| ReadonlyMap<number, string>
-	| Readonly<Record<number, string | undefined>>
+	ReadonlyMap<number, string> | Readonly<Record<number, string | undefined>>
 
 export interface InlineDiffRun {
 	text: string
@@ -41,18 +40,78 @@ export const MAX_MARKER_INSPECT_BYTES = 2 * 1024 * 1024
 const MAX_INLINE_DIFF_CHARS = 8_000
 const INLINE_DIFF_TIMEOUT_SECONDS = 0.05
 const INLINE_DIFF_EDIT_COST = 4
-const ASCII_WORD_RE = /[A-Za-z0-9_]+/g
+const ASCII_WORD_CHAR_RE = /^[A-Za-z0-9_]$/
 
 const graphemeSegmenter =
 	typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
 		? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 		: null
 
+function isExtendingCodePoint(cp: number): boolean {
+	return (
+		(cp >= 0x0300 && cp <= 0x036f) ||
+		(cp >= 0x1ab0 && cp <= 0x1aff) ||
+		(cp >= 0x1dc0 && cp <= 0x1dff) ||
+		(cp >= 0x20d0 && cp <= 0x20ff) ||
+		(cp >= 0xfe00 && cp <= 0xfe0f) ||
+		(cp >= 0xfe20 && cp <= 0xfe2f) ||
+		(cp >= 0xe0100 && cp <= 0xe01ef) ||
+		(cp >= 0x1f3fb && cp <= 0x1f3ff)
+	)
+}
+
+function isRegionalIndicator(cp: number): boolean {
+	return cp >= 0x1f1e6 && cp <= 0x1f1ff
+}
+
+function segmentGraphemes(
+	text: string,
+): Array<{ segment: string; index: number }> {
+	if (graphemeSegmenter) {
+		const clusters: Array<{ segment: string; index: number }> = []
+		for (const part of graphemeSegmenter.segment(text)) {
+			clusters.push({ segment: part.segment, index: part.index })
+		}
+		return clusters
+	}
+	const clusters: Array<{ segment: string; index: number }> = []
+	let i = 0
+	while (i < text.length) {
+		const start = i
+		const firstCp = text.codePointAt(i) ?? 0
+		i += firstCp > 0xffff ? 2 : 1
+		if (isRegionalIndicator(firstCp) && i < text.length) {
+			const nextCp = text.codePointAt(i) ?? 0
+			if (isRegionalIndicator(nextCp)) {
+				i += nextCp > 0xffff ? 2 : 1
+			}
+		}
+		while (i < text.length) {
+			const cp = text.codePointAt(i) ?? 0
+			if (cp === 0x200d) {
+				i += 1
+				if (i < text.length) {
+					const linkedCp = text.codePointAt(i) ?? 0
+					i += linkedCp > 0xffff ? 2 : 1
+				}
+				continue
+			}
+			if (isExtendingCodePoint(cp)) {
+				i += cp > 0xffff ? 2 : 1
+				continue
+			}
+			break
+		}
+		clusters.push({ segment: text.slice(start, i), index: start })
+	}
+	return clusters
+}
+
 /**
- * Reconstructs inline runs aligned to atomic display units (ASCII words/numbers
- * and Unicode grapheme clusters) so UTF-16 diffs from diff-match-patch never
- * split English words/numbers (e.g. "1[5]:[0]0") or surrogate-pair / ZWJ emoji
- * mid-glyph.
+ * Reconstructs inline runs aligned to atomic display units (Unicode grapheme
+ * clusters first, grouping consecutive single-code-unit ASCII word characters)
+ * so UTF-16 diffs from diff-match-patch never split combining marks, keycap
+ * emoji, English words/numbers (e.g. "1[5]:[0]0"), or ZWJ sequences mid-glyph.
  */
 function buildRunsFromChangedMask(
 	text: string,
@@ -75,35 +134,31 @@ function buildRunsFromChangedMask(
 		}
 		return false
 	}
-	const pushGraphemesRange = (startOffset: number, endOffset: number) => {
-		if (startOffset >= endOffset) return
-		const slice = text.slice(startOffset, endOffset)
-		if (graphemeSegmenter) {
-			for (const part of graphemeSegmenter.segment(slice)) {
-				const s = startOffset + part.index
-				push(part.segment, rangeChanged(s, s + part.segment.length))
-			}
-			return
-		}
-		for (let i = startOffset; i < endOffset; ) {
-			const cp = text.codePointAt(i) ?? 0
-			const step = cp > 0xffff ? 2 : 1
-			push(text.slice(i, i + step), rangeChanged(i, i + step))
-			i += step
+
+	const graphemes = segmentGraphemes(text)
+	let wordStart = -1
+	let wordEnd = -1
+	const flushWord = () => {
+		if (wordStart !== -1) {
+			push(text.slice(wordStart, wordEnd), rangeChanged(wordStart, wordEnd))
+			wordStart = -1
+			wordEnd = -1
 		}
 	}
 
-	let cursor = 0
-	ASCII_WORD_RE.lastIndex = 0
-	let match = ASCII_WORD_RE.exec(text)
-	while (match !== null) {
-		pushGraphemesRange(cursor, match.index)
-		const end = match.index + match[0].length
-		push(match[0], rangeChanged(match.index, end))
-		cursor = end
-		match = ASCII_WORD_RE.exec(text)
+	for (const { segment, index } of graphemes) {
+		const end = index + segment.length
+		if (segment.length === 1 && ASCII_WORD_CHAR_RE.test(segment)) {
+			if (wordStart === -1) {
+				wordStart = index
+			}
+			wordEnd = end
+			continue
+		}
+		flushWord()
+		push(segment, rangeChanged(index, end))
 	}
-	pushGraphemesRange(cursor, text.length)
+	flushWord()
 	return runs
 }
 
@@ -193,7 +248,10 @@ function isChoiceMap(
 	return choices instanceof Map
 }
 
-function readChoice(choices: HunkChoiceMap, id: string): HunkChoice | undefined {
+function readChoice(
+	choices: HunkChoiceMap,
+	id: string,
+): HunkChoice | undefined {
 	if (isChoiceMap(choices)) {
 		return choices.get(id)
 	}

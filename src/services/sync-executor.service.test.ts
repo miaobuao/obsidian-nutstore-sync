@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushUntil } from '@test/harness/async-scheduler'
 import { obsidianRuntime } from '@test/obsidian-runtime'
 import type NutstorePlugin from '~/index'
-import type { SyncSelection } from '~/settings'
+import {
+	DEFAULT_LOCAL_SETTINGS,
+	DEFAULT_SETTINGS,
+	type SyncSelection,
+} from '~/settings'
 import { ModuleLifecycle } from '~/modules/lifecycle'
 import { emitCancelSync } from '~/events'
 import { SyncStartMode, type SyncStartResult } from '~/sync'
@@ -33,6 +37,7 @@ beforeEach(() => {
 	obsidianRuntime.onNotice = ({ message }) => notice(message)
 	start.mockResolvedValue({
 		completed: true,
+		failedCount: 0,
 		ranTasks: true,
 		shouldReloadSettings: false,
 	})
@@ -45,24 +50,31 @@ afterEach(() => {
 function fixture(configDir = '.settings-设置-🌿') {
 	const runBlobGc = vi.fn(async () => ({ ok: true, deletedCount: 0 }))
 	const getToken = vi.fn(async () => 'test-only-token')
+	const getRemoteAccountId = vi.fn(async () => 'neutral-account')
+	const createWebDAVClient = vi.fn(async () => ({}))
+	const connection = {
+		account: 'neutral-account',
+		loginMode: 'manual' as const,
+		nutstoreEnterpriseBaseUrl: '',
+		credential: 'neutral-credential',
+		oauthResponseText: '',
+	}
 	const plugin = {
 		isSyncing: false,
-		settings: {
-			filterRules: { rules: [] },
-			conflictStrategy: 'no-conflict-merge',
-		},
-		localSettings: { syncPolicy: 'two-way' },
+		settings: structuredClone(DEFAULT_SETTINGS),
+		localSettings: structuredClone(DEFAULT_LOCAL_SETTINGS),
 		remoteBaseDir: 'Notes 中性🌱',
 		app: {
 			workspace: { layoutReady: true },
 			vault: { adapter: {}, configDir },
 		},
 		isAccountConfigured: () => true,
+		getConnectionSnapshot: () => connection,
 		getToken,
-		getRemoteAccountId: async () => 'neutral-account',
+		getRemoteAccountId,
 		sync: {
 			gc: { isRunningNow: () => false, runBlobGc },
-			webdav: { createWebDAVClient: async () => ({}) },
+			webdav: { createWebDAVClient },
 		},
 	} as unknown as NutstorePlugin
 	const executor = new SyncExecutorService(plugin)
@@ -72,7 +84,15 @@ function fixture(configDir = '.settings-设置-🌿') {
 			() => executor.stop(),
 		),
 	})
-	return { plugin, executor, getToken, runBlobGc }
+	return {
+		plugin,
+		executor,
+		connection,
+		getToken,
+		getRemoteAccountId,
+		createWebDAVClient,
+		runBlobGc,
+	}
 }
 
 describe('synchronization execution gate', () => {
@@ -120,6 +140,7 @@ describe('synchronization execution gate', () => {
 		expect(start).toHaveBeenCalledOnce()
 		finish({
 			completed: false,
+			failedCount: 0,
 			ranTasks: false,
 			shouldReloadSettings: false,
 		})
@@ -162,6 +183,20 @@ describe('synchronization execution gate', () => {
 		expect(construct).toHaveBeenLastCalledWith(
 			f.plugin,
 			expect.objectContaining({ conflictStrategy: defaults.conflictStrategy }),
+		)
+	})
+
+	it('uses one credential snapshot for the token, account, and WebDAV client', async () => {
+		const f = fixture()
+		await f.plugin.sync.lifecycle.update(true)
+		expect(
+			await f.executor.executeSync({ mode: SyncStartMode.MANUAL_SYNC }),
+		).toBe(true)
+		expect(f.getToken).toHaveBeenCalledWith(f.connection)
+		expect(f.getRemoteAccountId).toHaveBeenCalledWith(f.connection)
+		expect(f.createWebDAVClient).toHaveBeenCalledWith(
+			expect.any(Function),
+			f.connection,
 		)
 	})
 
@@ -256,6 +291,7 @@ describe('synchronization execution gate', () => {
 		await f.executor.executeSync({ mode: SyncStartMode.AUTO_SYNC })
 		finish({
 			completed: false,
+			failedCount: 0,
 			ranTasks: false,
 			shouldReloadSettings: false,
 		})
@@ -277,6 +313,7 @@ describe('synchronization execution gate', () => {
 			await f.plugin.sync.lifecycle.update(true)
 			start.mockResolvedValueOnce({
 				completed: false,
+				failedCount: 0,
 				ranTasks: false,
 				shouldReloadSettings: false,
 				rateLimitedUntil: now + 60_000,
@@ -325,6 +362,7 @@ describe('synchronization execution gate', () => {
 
 		finish({
 			completed: true,
+			failedCount: 0,
 			ranTasks: false,
 			shouldReloadSettings: false,
 		})
@@ -332,6 +370,20 @@ describe('synchronization execution gate', () => {
 		expect(await running).toBe(true)
 		expect(f.executor.isRunning()).toBe(false)
 		expect(f.runBlobGc).not.toHaveBeenCalled()
+	})
+
+	it('does not report success when a run left failed tasks', async () => {
+		const f = fixture()
+		await f.plugin.sync.lifecycle.update(true)
+		start.mockResolvedValueOnce({
+			completed: true,
+			failedCount: 2,
+			ranTasks: true,
+			shouldReloadSettings: false,
+		})
+		expect(
+			await f.executor.executeSync({ mode: SyncStartMode.MANUAL_SYNC }),
+		).toBe(false)
 	})
 
 	it('drains a queued auto-sync after a completed empty round', async () => {
@@ -350,6 +402,7 @@ describe('synchronization execution gate', () => {
 
 		finishes[0]({
 			completed: true,
+			failedCount: 0,
 			ranTasks: false,
 			shouldReloadSettings: false,
 		})
@@ -358,6 +411,7 @@ describe('synchronization execution gate', () => {
 
 		finishes[1]({
 			completed: true,
+			failedCount: 0,
 			ranTasks: false,
 			shouldReloadSettings: false,
 		})
@@ -410,6 +464,7 @@ describe('synchronization execution gate', () => {
 		const stopping = f.plugin.sync.lifecycle.update(false)
 		finish({
 			completed: true,
+			failedCount: 0,
 			ranTasks: true,
 			shouldReloadSettings: false,
 		})

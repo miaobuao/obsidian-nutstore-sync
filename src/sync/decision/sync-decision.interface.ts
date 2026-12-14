@@ -22,6 +22,7 @@ export interface TaskOptions {
 	localPath: string
 	remoteBaseDir: string
 	recursive?: boolean
+	isDir?: boolean
 }
 
 export interface MoveRemoteTaskOptionsInput extends TaskOptions {

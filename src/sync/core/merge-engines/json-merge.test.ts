@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { SyncRecord } from '~/storage/sync-record'
-import { blobStore } from '~/storage/blob'
+import { SyncRecord } from '~/storage/sync-record'
+import { SyncLocalState } from '~/storage/sync-state'
 import ConflictResolveTask, {
 	ConflictStrategy,
 } from '~/sync/tasks/conflict-resolve.task'
@@ -15,6 +15,15 @@ const REMOTE_BASE_DIR = '/Vault'
 const logger = { info() {}, debug() {}, warn() {}, error() {} }
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+const records = (vault: MemoryVault) =>
+	new SyncRecord(
+		new SyncLocalState(
+			vault.vault,
+			'账号🌱',
+			'https://example.test/dav',
+			REMOTE_BASE_DIR,
+		),
+	)
 
 describe('jsonMergeEngine routing and fault tolerance', () => {
 	it('routes config and vault .json paths to jsonMergeEngine without matching chat engines or plugin/theme manifests', () => {
@@ -183,14 +192,17 @@ describe('ConflictResolveTask JSON integration', () => {
 			2,
 		)
 
-		const storedBase = await blobStore.store(encoder.encode(baseText).buffer)
+		const syncRecord = records(vault)
+		const storedBase = await syncRecord.storage.storeBase(
+			encoder.encode(baseText).buffer,
+		)
 		vault.seedFile(dataPath, localText)
 		remote.seedFile(`${REMOTE_BASE_DIR}/${dataPath}`, remoteText)
 
 		const task = new ConflictResolveTask({
 			vault: vault.vault,
 			webdav: remote.client,
-			syncRecord: {} as SyncRecord,
+			syncRecord,
 			logger,
 			remoteBaseDir: REMOTE_BASE_DIR,
 			localPath: dataPath,
@@ -214,7 +226,7 @@ describe('ConflictResolveTask JSON integration', () => {
 					mtime: clock.now() - 10_000,
 					etag: 'old-etag',
 				},
-				base: { key: storedBase.key },
+				base: { key: storedBase },
 			},
 		})
 
@@ -275,7 +287,7 @@ describe('ConflictResolveTask JSON integration', () => {
 			const task = new ConflictResolveTask({
 				vault: vault.vault,
 				webdav: remote.client,
-				syncRecord: {} as SyncRecord,
+				syncRecord: records(vault),
 				logger,
 				remoteBaseDir: REMOTE_BASE_DIR,
 				localPath: dataPath,

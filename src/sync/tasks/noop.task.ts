@@ -13,7 +13,17 @@ export default class NoopTask extends BaseTask {
 
 	/** Touches only the record or nothing at all, never the subtree. */
 	override get scopeTargets(): ScopeTarget[] {
-		return [{ path: this.localPath, subtree: false, isDir: false }]
+		return [
+			{
+				path: this.localPath,
+				subtree: false,
+				isDir: Boolean(
+					this.options.localStat?.isDir ??
+					this.options.remoteStat?.isDir ??
+					this.options.isDir,
+				),
+			},
+		]
 	}
 
 	exec() {

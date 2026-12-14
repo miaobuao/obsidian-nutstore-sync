@@ -95,7 +95,11 @@ export async function receiveOnlyDecider(
 	if (mode.revertLocalChanges) {
 		for (const [path, local] of localStatsMap) {
 			const remote = remoteStatsMap.get(path)
-			if (!remote || local.isDir === remote.isDir || collisions.isBlocked(path)) {
+			if (
+				!remote ||
+				local.isDir === remote.isDir ||
+				collisions.isBlocked(path)
+			) {
 				continue
 			}
 			const blocked =
@@ -351,7 +355,7 @@ export async function receiveOnlyDecider(
 	// * clean orphaned records (both local and remote deleted)
 	const localAllPaths = collectWalkPaths(localStats)
 	const remoteAllPaths = collectWalkPaths(remoteStats)
-	for (const [recordPath] of syncRecords) {
+	for (const [recordPath, record] of syncRecords) {
 		if (collisions.isBlocked(recordPath)) {
 			continue
 		}
@@ -363,6 +367,7 @@ export async function receiveOnlyDecider(
 					remotePath: recordPath,
 					localPath: recordPath,
 					remoteBaseDir,
+					isDir: record.local.isDir || record.remote.isDir,
 				}),
 			)
 		}
@@ -374,7 +379,10 @@ export async function receiveOnlyDecider(
 			continue
 		}
 		const localPath = remotePathToLocalPath(remoteBaseDir, remote.path)
-		if (collisions.isBlocked(localPath)) {
+		if (
+			collisions.isBlocked(localPath) ||
+			isBlockedReplacementDescendant(localPath)
+		) {
 			continue
 		}
 		const local = localStatsMap.get(localPath)
@@ -451,7 +459,10 @@ export async function receiveOnlyDecider(
 		if (!local.isDir) {
 			continue
 		}
-		if (collisions.isBlocked(local.path)) {
+		if (
+			collisions.isBlocked(local.path) ||
+			isBlockedReplacementDescendant(local.path)
+		) {
 			continue
 		}
 		const remote = remoteStatsMap.get(local.path)
@@ -486,6 +497,7 @@ export async function receiveOnlyDecider(
 							localPath: local.path,
 							remotePath: local.path,
 							remoteBaseDir,
+							isDir: true,
 							reason: SkipReason.FolderContainsIgnoredItems,
 							ignoredPaths,
 						}),
@@ -503,6 +515,7 @@ export async function receiveOnlyDecider(
 						remotePath: local.path,
 						remoteBaseDir,
 						recursive: true,
+						isDir: true,
 					}),
 				)
 				continue
@@ -536,6 +549,7 @@ export async function receiveOnlyDecider(
 							localPath: local.path,
 							remotePath: local.path,
 							remoteBaseDir,
+							isDir: true,
 							reason: SkipReason.FolderContainsIgnoredItems,
 							ignoredPaths,
 						}),
@@ -554,6 +568,7 @@ export async function receiveOnlyDecider(
 						remotePath: local.path,
 						remoteBaseDir,
 						recursive: true,
+						isDir: true,
 					}),
 				)
 			} else {
@@ -568,6 +583,7 @@ export async function receiveOnlyDecider(
 						localPath: local.path,
 						remotePath: local.path,
 						remoteBaseDir,
+						isDir: true,
 						reason: SkipReason.DeletedRemotelyButChangedLocally,
 					}),
 				)
@@ -598,6 +614,7 @@ export async function receiveOnlyDecider(
 								localPath: local.path,
 								remotePath: local.path,
 								remoteBaseDir,
+								isDir: true,
 								reason: SkipReason.FolderContainsIgnoredItems,
 								ignoredPaths,
 							}),
@@ -616,6 +633,7 @@ export async function receiveOnlyDecider(
 								remotePath: local.path,
 								remoteBaseDir,
 								recursive: true,
+								isDir: true,
 							}),
 						)
 					}

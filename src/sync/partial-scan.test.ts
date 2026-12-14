@@ -11,10 +11,17 @@ import {
 import { NutstoreFileSystem } from '~/fs/nutstore'
 import type NutstorePlugin from '~/index'
 import type { StatModel } from '~/model/stat.model'
-import { SyncPolicy } from '~/settings'
-import { syncRecordKV } from '~/storage'
+import {
+	DEFAULT_LOCAL_SETTINGS,
+	DEFAULT_SETTINGS,
+	SyncMode,
+	SyncPolicy,
+} from '~/settings'
+import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import { SyncRecord } from '~/storage/sync-record'
-import { getDBKey } from '~/utils/get-db-key'
+import { SyncLocalState } from '~/storage/sync-state'
+import { DEFAULT_NS_DAV_ENDPOINT } from '~/consts'
+import { isLocalStatePath } from '~/storage/local-state'
 import { NutstoreSync, SyncStartMode } from '.'
 
 vi.mock('~/components/FailedTasksModal', () => ({
@@ -133,11 +140,14 @@ async function fixture(policy: SyncPolicy) {
 		local.seedFile(healthy, 'Updated 更新📘', 2000)
 	}
 
-	const storage = new SyncRecord(
-		getDBKey(local.vault.getName(), `${REMOTE_BASE}/`),
-		syncRecordKV,
+	const state = new SyncLocalState(
+		local.vault,
+		'neutral-test-account',
+		DEFAULT_NS_DAV_ENDPOINT,
+		REMOTE_BASE,
 	)
-	await storage.setRecords(baseline)
+	await new SyncRecord(state).setRecords(baseline)
+	local.clearMutations()
 
 	const rawStat = local.adapter.stat.bind(local.adapter)
 	const list = vi.spyOn(local.adapter, 'list')
@@ -159,15 +169,18 @@ async function fixture(policy: SyncPolicy) {
 		app: local.app,
 		manifest: { id: 'nutstore-sync' },
 		settings: {
+			...structuredClone(DEFAULT_SETTINGS),
 			filterRules: { rules: [] },
-			configDirSyncMode: 'none',
+			syncMode: SyncMode.STRICT,
+			conflictStrategy: ConflictStrategy.LocalPriority,
 			skipLargeFiles: { maxSize: '' },
-			syncMode: 'strict',
-			conflictStrategy: 'local-priority',
 			confirmBeforeSync: false,
 			confirmBeforeDeleteInAutoSync: false,
 		},
-		localSettings: { syncPolicy: policy },
+		localSettings: {
+			...structuredClone(DEFAULT_LOCAL_SETTINGS),
+			syncPolicy: policy,
+		},
 		getToken: async () => 'neutral-test-token',
 		getRemoteAccountId: async () => 'neutral-test-account',
 	} as unknown as NutstorePlugin
@@ -197,13 +210,16 @@ async function fixture(policy: SyncPolicy) {
 	)
 
 	const allWrites = () => [
-		...local.mutations.map((m) => m.path),
+		...local.mutations
+			.map((m) => m.path)
+			.filter((path) => !isLocalStatePath(path, local.vault.configDir)),
 		...remote.mutatingOps.map((m) => m.path.replace(/^\/remote\//, '')),
 	]
 
 	const run = async (mode = SyncStartMode.AUTO_SYNC, signal?: AbortSignal) =>
 		new NutstoreSync(plugin, {
 			vault: local.vault,
+			stateVault: local.vault,
 			webdav: remote.client,
 			remoteBaseDir: `${REMOTE_BASE}/`,
 			token: '',
@@ -225,7 +241,10 @@ async function fixture(policy: SyncPolicy) {
 		rawStat,
 		existsSpy,
 		rangeSpy,
-		storage,
+		state,
+		get storage() {
+			return new SyncRecord(state)
+		},
 		plugin,
 		remoteWalk,
 		ends,

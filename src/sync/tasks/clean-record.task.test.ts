@@ -1,14 +1,24 @@
-import 'fake-indexeddb/auto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Vault } from 'obsidian'
 import type { WebDAVClient } from 'webdav'
 import type { StatModel } from '~/model/stat.model'
-import { syncRecordKV } from '~/storage'
 import { SyncRecord } from '~/storage/sync-record'
+import { SyncLocalState } from '~/storage/sync-state'
 import { SyncScope } from '~/sync/scope'
 import CleanRecordTask from '~/sync/tasks/clean-record.task'
 import { optimizeTasksForExecution } from '~/sync/utils/optimize-tasks'
-import { clearAllPluginStorage } from '@test/harness/memory-storage'
+import { MemoryVault } from '@test/harness/memory-vault'
+
+function recordsFixture() {
+	return new SyncRecord(
+		new SyncLocalState(
+			new MemoryVault().vault,
+			'账号🌱',
+			'https://example.test/dav',
+			'/条目📘',
+		),
+	)
+}
 
 function makeStat(path: string): StatModel {
 	return {
@@ -22,12 +32,8 @@ function makeStat(path: string): StatModel {
 }
 
 describe('CleanRecordTask batching and SyncRecord.batchDelete', () => {
-	beforeEach(async () => {
-		await clearAllPluginStorage()
-	})
-
-	it('merges CleanRecordTask entries into one task and deletes all orphaned records in a single IDB write', async () => {
-		const syncRecord = new SyncRecord('test-clean-batch', syncRecordKV)
+	it('merges CleanRecordTask entries and deletes orphaned records in one checkpoint', async () => {
+		const syncRecord = recordsFixture()
 		const keepPath = '保留目录 Keep 🌱/重要笔记.md'
 		const orphanPaths = [
 			'归档 Archive 📘/已删记录-1.md',
@@ -42,8 +48,7 @@ describe('CleanRecordTask batching and SyncRecord.batchDelete', () => {
 		)
 		await syncRecord.setRecords(initial)
 
-		const getSpy = vi.spyOn(syncRecordKV, 'get')
-		const setSpy = vi.spyOn(syncRecordKV, 'set')
+		const setSpy = vi.spyOn(syncRecord.storage.baseline, 'write')
 
 		const common = {
 			vault: {} as Vault,
@@ -67,7 +72,6 @@ describe('CleanRecordTask batching and SyncRecord.batchDelete', () => {
 
 		const result = await optimized[0].exec()
 		expect(result).toEqual({ success: true, skipRecord: true })
-		expect(getSpy).toHaveBeenCalledTimes(1)
 		expect(setSpy).toHaveBeenCalledTimes(1)
 
 		const remaining = await syncRecord.getRecords()
@@ -75,7 +79,7 @@ describe('CleanRecordTask batching and SyncRecord.batchDelete', () => {
 	})
 
 	it('rejects a merged CleanRecordTask in SyncScope when any target path is protected', () => {
-		const syncRecord = new SyncRecord('test-clean-scope', syncRecordKV)
+		const syncRecord = recordsFixture()
 		const common = {
 			vault: {} as Vault,
 			webdav: {} as WebDAVClient,

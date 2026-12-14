@@ -1,15 +1,14 @@
 import type { SyncScope } from '../scope'
-import { chunk, debounce } from 'es-toolkit/compat'
+import { chunk } from 'es-toolkit/compat'
 import { Platform, Vault } from 'obsidian'
 import { emitSyncUpdateMtimeProgress } from '~/events'
-import { syncRecordKV } from '~/storage'
 import {
 	getMaxHashBytes,
 	getRecordContentHash,
 	LARGE_HASH_SERIALIZE_BYTES,
 	type SyncRecordModel,
 } from '~/model/sync-record.model'
-import { SyncRecord } from '~/storage/sync-record'
+import type { SyncRecord } from '~/storage/sync-record'
 import type { SyncLogger } from '~/sync/log'
 import MkdirsRemoteTask from '~/sync/tasks/mkdirs-remote.task'
 import type {
@@ -20,7 +19,6 @@ import type {
 import { shouldStoreBase } from '~/sync/core/path-classifier'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { AsyncMutex } from '~/utils/async-lock'
-import { getDBKey } from '~/utils/get-db-key'
 import { isSameTime } from '~/utils/is-same-time'
 import { isSub } from '~/utils/is-sub'
 import { readLocalBinary } from '~/utils/local-vault-io'
@@ -53,6 +51,7 @@ async function computeFileDigest(
 	localPath: string,
 	fileSize: number,
 	largeFileHashMutex: AsyncMutex,
+	syncRecord: SyncRecord,
 ): Promise<{ base?: { key: string }; contentHash?: string }> {
 	const shouldHash =
 		shouldStoreBase(localPath, vault.configDir) ||
@@ -64,6 +63,7 @@ async function computeFileDigest(
 		const buffer = await readLocalBinary(vault, localPath)
 		return await computeBufferDigest(buffer, localPath, {
 			configDir: vault.configDir,
+			storeBase: (bytes) => syncRecord.storage.storeBase(bytes),
 		})
 	}
 	return fileSize >= LARGE_HASH_SERIALIZE_BYTES
@@ -91,7 +91,7 @@ export function countRecordUpdateOperations(tasks: BaseTask[]): number {
  */
 export async function updateMtimeInRecord(
 	vault: Vault,
-	remoteBaseDir: string,
+	syncRecord: SyncRecord,
 	tasks: BaseTask[],
 	results: TaskResult[],
 	batch_size: number,
@@ -162,22 +162,8 @@ export async function updateMtimeInRecord(
 		}
 	}
 
-	const syncRecord = new SyncRecord(
-		getDBKey(vault.getName(), remoteBaseDir),
-		syncRecordKV,
-	)
 	const records = await syncRecord.getRecords()
 	const startAt = Date.now()
-
-	const debouncedSetRecords = debounce(
-		(nextRecords: Map<string, SyncRecordModel>) =>
-			syncRecord.setRecords(nextRecords),
-		3000,
-		{
-			trailing: true,
-			leading: false,
-		},
-	)
 
 	const largeFileHashMutex = new AsyncMutex()
 	const taskChunks = chunk(expandedTasks, batch_size)
@@ -185,7 +171,7 @@ export async function updateMtimeInRecord(
 	progress.completed += operationCount + additionalCopies - expandedTasks.length
 	emitSyncUpdateMtimeProgress(progress.total, progress.completed)
 
-	try {
+	{
 		for (const taskChunk of taskChunks) {
 			// Persist all already-witnessed receipts even after cancellation so
 			// completed tasks are not re-evaluated as conflicts on the next sync.
@@ -259,6 +245,7 @@ export async function updateMtimeInRecord(
 												localPath,
 												localStat.size,
 												largeFileHashMutex,
+												syncRecord,
 											)
 											base = digest.base
 											contentHash = digest.contentHash
@@ -277,6 +264,7 @@ export async function updateMtimeInRecord(
 											localPath,
 											localStat.size,
 											largeFileHashMutex,
+											syncRecord,
 										)
 										contentHash = digest.contentHash
 									}
@@ -310,6 +298,7 @@ export async function updateMtimeInRecord(
 										localPath,
 										receipt.local.size,
 										largeFileHashMutex,
+										syncRecord,
 									)
 									base = digest.base
 									contentHash = digest.contentHash
@@ -384,8 +373,11 @@ export async function updateMtimeInRecord(
 						}
 						break
 					case 'removeRecursive':
-						for (const k of records.keys()) {
-							if (isSub(update.localPath, k) && (!scope || scope.allows(k))) {
+						for (const [k, record] of records) {
+							if (
+								isSub(update.localPath, k) &&
+								(!scope || scope.allowsRecord(k, record))
+							) {
 								records.delete(k)
 							}
 						}
@@ -402,11 +394,9 @@ export async function updateMtimeInRecord(
 
 			progress.completed += taskChunk.length
 			emitSyncUpdateMtimeProgress(progress.total, progress.completed)
-			void debouncedSetRecords(records)
 		}
-	} finally {
-		await debouncedSetRecords.flush()
 	}
+	await syncRecord.setRecords(records)
 
 	logger.debug(`Records saving completed`, {
 		recordsSize: records.size,

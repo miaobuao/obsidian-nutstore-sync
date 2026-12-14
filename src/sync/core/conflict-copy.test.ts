@@ -6,6 +6,8 @@ import { computeEffectiveFilterRulesFromParts } from '~/utils/config-dir-rules'
 import { compileFilterRules, isPathIncluded } from '~/utils/glob-match'
 import { statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
+import { SyncLocalState } from '~/storage/sync-state'
+import { getLocalStateDir, isLocalStatePath } from '~/storage/local-state'
 import {
 	buildConflictCopyPath,
 	isConflictCopyPath,
@@ -21,6 +23,7 @@ const configDir = '.配置⚙️'
 async function fixture(localPath = '示例📁/条目🌿.md') {
 	const clock = createMemoryClock()
 	const vault = new MemoryVault({ clock, configDir })
+	vault.seedFolder(getLocalStateDir(configDir))
 	const remote = new MemoryWebDAV({ clock })
 	const remotePath = `${root}/${localPath}`
 	vault.seedFile(localPath, localText)
@@ -42,6 +45,12 @@ async function fixture(localPath = '示例📁/条目🌿.md') {
 			{ vault: vault.vault, webdav: remote.client },
 			snapshot,
 			allowsCopyPath,
+			new SyncLocalState(
+				vault.vault,
+				'账号🌱',
+				'https://example.test/dav',
+				root,
+			),
 		)
 	return {
 		clock,
@@ -79,7 +88,10 @@ describe('safe conflict copies', () => {
 	})
 
 	it.each([
-		['note.conflict-1234abcd.md', { originalPath: 'note.md', hash: '1234abcd' }],
+		[
+			'note.conflict-1234abcd.md',
+			{ originalPath: 'note.md', hash: '1234abcd' },
+		],
 		[
 			'./root.conflict-deadbeef.md',
 			{ originalPath: 'root.md', hash: 'deadbeef' },
@@ -96,12 +108,15 @@ describe('safe conflict copies', () => {
 			'a.conflict-11111111.conflict-22222222.md',
 			{ originalPath: 'a.md', hash: '22222222' },
 		],
-	])('parses conflict copy path %s back to original and hash', (path, expected) => {
-		const parsed = parseConflictCopyPath(path)
-		expect(parsed).toEqual(expected)
-		expect(parsed?.originalPath.startsWith('./')).toBe(false)
-		expect(isConflictCopyPath(path)).toBe(true)
-	})
+	])(
+		'parses conflict copy path %s back to original and hash',
+		(path, expected) => {
+			const parsed = parseConflictCopyPath(path)
+			expect(parsed).toEqual(expected)
+			expect(parsed?.originalPath.startsWith('./')).toBe(false)
+			expect(isConflictCopyPath(path)).toBe(true)
+		},
+	)
 
 	it.each([
 		'note.md',
@@ -167,9 +182,11 @@ describe('safe conflict copies', () => {
 					.map(({ path }) => path),
 			).toEqual(retry ? [world.remoteCopyPath] : [])
 			if (retry)
-				expect(world.vault.mutations.map(({ path }) => path)).toEqual([
-					world.localPath,
-				])
+				expect(
+					world.vault.mutations
+						.map(({ path }) => path)
+						.filter((path) => !isLocalStatePath(path, configDir)),
+				).toEqual([world.localPath])
 		},
 	)
 

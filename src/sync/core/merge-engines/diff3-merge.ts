@@ -1,3 +1,4 @@
+import { detectLineEnding } from '~/utils/merge-conflict-markers'
 import { classifyPath } from '../path-classifier'
 import { diff3Segments } from './line-diff3'
 import type {
@@ -39,13 +40,19 @@ export const cleanTextMergeEngine: MergeEngine = {
 			}
 		}
 
+		const hasExplicitEol = (text: string) => /\r?\n/.test(text)
+		const eol = hasExplicitEol(localContentText)
+			? detectLineEnding(localContentText)
+			: hasExplicitEol(baseContentText)
+				? detectLineEnding(baseContentText)
+				: detectLineEnding(remoteContentText)
+
 		const { conflict, segments } = diff3Segments(
-			localContentText,
-			baseContentText,
-			remoteContentText,
+			localContentText.split(/\r?\n/),
+			baseContentText.split(/\r?\n/),
+			remoteContentText.split(/\r?\n/),
 			{
 				excludeFalseConflicts: true,
-				stringSeparator: '\n',
 			},
 		)
 
@@ -69,7 +76,7 @@ export const cleanTextMergeEngine: MergeEngine = {
 
 		return {
 			success: true,
-			mergedText: mergedLines.join('\n'),
+			mergedText: mergedLines.join(eol),
 			segments,
 		}
 	},

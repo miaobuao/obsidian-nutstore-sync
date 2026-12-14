@@ -1,24 +1,13 @@
 import 'fake-indexeddb/auto'
 import {
-	blobKV,
-	cacheUploadMetaKV,
 	chatMetaKV,
 	chatSessionKV,
-	syncRecordKV,
-	traverseWebDAVKV,
-} from '~/storage'
+} from '~/ai/chat/session/legacy-session-store'
 
 /**
- * Resets all `localforage` IndexedDB stores used by sync & chat persistence so
+ * Resets all `localforage` IndexedDB stores used by legacy chat persistence so
  * each simulation run starts from a hermetically isolated database state.
  */
 export async function clearAllPluginStorage(): Promise<void> {
-	await Promise.all([
-		syncRecordKV.clear(),
-		blobKV.clear(),
-		traverseWebDAVKV.clear(),
-		cacheUploadMetaKV.clear(),
-		chatSessionKV.clear(),
-		chatMetaKV.clear(),
-	])
+	await Promise.all([chatSessionKV.clear(), chatMetaKV.clear()])
 }

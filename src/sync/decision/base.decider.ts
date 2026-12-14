@@ -2,7 +2,6 @@ import { NutstoreFileSystem } from '~/fs/nutstore'
 import { Platform } from 'obsidian'
 import { getMaxHashBytes } from '~/model/sync-record.model'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
-import { blobStore } from '~/storage/blob'
 import { SyncRecord } from '~/storage/sync-record'
 import { existsLocalPath, readLocalBinary } from '~/utils/local-vault-io'
 import { sha256Base64 } from '~/utils/sha256'
@@ -50,7 +49,7 @@ export default abstract class BaseSyncDecider {
 		const syncRecordStorage = this.getSyncRecordStorage()
 		const [syncRecords, remoteStats] = await Promise.all([
 			syncRecordStorage.getRecords(),
-			this.sync.remoteFs.walk(),
+			this.sync.remoteRootExists === false ? [] : this.sync.remoteFs.walk(),
 		])
 
 		const scope = this.sync.scope
@@ -128,7 +127,7 @@ export default abstract class BaseSyncDecider {
 		}
 
 		const getBaseContent = async (key: string): Promise<ArrayBuffer | null> => {
-			const blob = await blobStore.get(key)
+			const blob = await syncRecordStorage.storage.getBase(key)
 			if (!blob) return null
 			return await blob.arrayBuffer()
 		}
@@ -150,18 +149,20 @@ export default abstract class BaseSyncDecider {
 		return {
 			logger: this.sync.logger,
 			settings: {
-				skipLargeFiles: this.settings.skipLargeFiles,
+				skipLargeFiles: this.sync.settings.skipLargeFiles,
 				mobileAppDownloadFileChunkSize:
-					this.settings.mobileAppDownloadFileChunkSize,
+					this.sync.settings.mobileAppDownloadFileChunkSize,
 				conflictStrategy: this.sync.conflictStrategy,
-				syncMode: this.settings.syncMode,
+				syncMode: this.sync.settings.syncMode,
 				configDir: this.vault.configDir,
 			},
 			localStats: scope.apply(this.localStats),
 			remoteStats: scope.apply(remoteStats),
 			syncRecords: new Map(
-				[...syncRecords].filter(([path, record]) =>
-					scope.allowsRecord(path, record),
+				[...syncRecords].filter(
+					([path, record]) =>
+						this.sync.remoteRootExists !== false &&
+						scope.allowsRecord(path, record),
 				),
 			),
 			remoteBaseDir: this.remoteBaseDir,
@@ -174,10 +175,6 @@ export default abstract class BaseSyncDecider {
 
 	get webdav() {
 		return this.sync.webdav
-	}
-
-	get settings() {
-		return this.sync.settings
 	}
 
 	get vault() {

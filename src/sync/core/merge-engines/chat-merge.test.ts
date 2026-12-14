@@ -4,10 +4,8 @@ import type {
 	ChatMetaFile,
 	ChatSessionFilePayload,
 } from '~/ai/chat/session/session-files'
-import {
-	migrateChatSession,
-	UnsupportedChatSchemaVersionError,
-} from '~/ai/chat/session/session-migration'
+import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
+import { migrateChatSession } from '~/migrations/chat/session'
 import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
 import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 import { canvasMergeEngine } from './canvas-merge'

@@ -16,12 +16,14 @@ export function hasFileMetadataChanged(
 	current: Extract<StatModel, { isDir: false }>,
 	recorded: StatModel,
 ): boolean {
+	if (recorded.isDir) {
+		return true
+	}
 	return (
 		!isSameTime(current.mtime, recorded.mtime) ||
-		(!recorded.isDir &&
-			(!hasKnownFileSize(current) ||
-				!hasKnownFileSize(recorded) ||
-				current.size !== recorded.size))
+		!hasKnownFileSize(current) ||
+		!hasKnownFileSize(recorded) ||
+		current.size !== recorded.size
 	)
 }
 

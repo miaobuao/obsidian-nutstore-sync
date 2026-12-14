@@ -1,6 +1,7 @@
 import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { downloadRemoteFile } from '~/utils/chunked-download'
+import { LocalWriteVerificationError } from '~/utils/local-vault-io'
 import { statVaultItem } from '~/utils/stat-vault-item'
 import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
 
@@ -36,16 +37,25 @@ export default class PullTask extends BaseTask {
 				localPath: this.localPath,
 				remoteSize: this.remoteSize,
 				expectedEtag: expected?.etag,
+				verifyLocalWrite: 'write',
 				mobileAppDownloadFileChunkSize:
 					this.options.mobileAppDownloadFileChunkSize,
 			})
-			const localAfter = await statVaultItem(this.vault, this.localPath)
+			const localAfter = await statVaultItem(this.vault, this.localPath, {
+				adapterOnly: true,
+			}).catch((error: unknown) => {
+				throw new LocalWriteVerificationError(this.localPath, error)
+			})
 			if (
-				!downloaded.etag ||
 				!localAfter ||
 				localAfter.isDir ||
 				localAfter.size !== downloaded.size
 			) {
+				throw new LocalWriteVerificationError(this.localPath)
+			}
+			if (!downloaded.etag) {
+				// Without an ETag, keep the local file and leave the baseline
+				// untouched for another run.
 				return {
 					success: true,
 					receipt: { kind: 'unverified' },
@@ -54,9 +64,7 @@ export default class PullTask extends BaseTask {
 			const digest = await computeBufferDigest(
 				downloaded.bytes,
 				this.localPath,
-				{
-					configDir: this.vault.configDir,
-				},
+				this.digestOptions,
 			)
 			return {
 				success: true,

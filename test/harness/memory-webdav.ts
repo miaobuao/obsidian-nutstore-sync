@@ -578,8 +578,8 @@ export class MemoryWebDAV {
 					throw httpError(409, `Parent missing: ${dirname(abs)}`)
 				}
 				const existing = this.nodes.get(abs)
-				if (existing?.kind === 'file') {
-					throw httpError(405, `File exists at directory path: ${abs}`)
+				if (existing && (!options?.recursive || existing.kind === 'file')) {
+					throw httpError(405, `Path already exists: ${abs}`)
 				}
 				if (!existing) {
 					this.nodes.set(abs, { kind: 'dir', mtimeMs: ts })

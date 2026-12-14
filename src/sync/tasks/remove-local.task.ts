@@ -1,5 +1,8 @@
 import type { FileManager } from 'obsidian'
-import { removeLocalPath } from '~/utils/local-vault-io'
+import {
+	LocalWriteVerificationError,
+	removeLocalPath,
+} from '~/utils/local-vault-io'
 import { statVaultItem } from '~/utils/stat-vault-item'
 import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
 
@@ -31,6 +34,9 @@ export default class RemoveLocalTask extends BaseTask {
 				this.localPath,
 				this.options.recursive,
 			)
+			if (await this.vault.adapter.exists(this.localPath)) {
+				throw new LocalWriteVerificationError(this.localPath)
+			}
 			return {
 				success: true,
 				receipt: {
