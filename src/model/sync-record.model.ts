@@ -1,4 +1,4 @@
-import { StatModel } from './stat.model'
+import { isStatModel, StatModel } from './stat.model'
 
 /** Maximum file size hashed in mobile WebViews where `readBinary` buffers whole files. */
 export const MAX_MOBILE_HASH_BYTES = 20 * 1024 * 1024
@@ -32,4 +32,24 @@ export function getRecordContentHash(
 	record: Pick<SyncRecordModel, 'contentHash' | 'base'>,
 ): string | undefined {
 	return record.contentHash ?? record.base?.key
+}
+
+const DIGEST_PATTERN = /^[A-Za-z0-9+/]{43}=$/
+
+export function isDigest(value: unknown): value is string {
+	return typeof value === 'string' && DIGEST_PATTERN.test(value)
+}
+
+export function isSyncRecordModel(value: unknown): value is SyncRecordModel {
+	if (!value || typeof value !== 'object') return false
+	const record = value as Partial<SyncRecordModel>
+	return (
+		isStatModel(record.local) &&
+		isStatModel(record.remote) &&
+		(record.base === undefined || isDigest(record.base?.key)) &&
+		(record.conflictBase === undefined ||
+			(isDigest(record.conflictBase?.key) &&
+				isDigest(record.conflictBase?.originalContentHash))) &&
+		(record.contentHash === undefined || isDigest(record.contentHash))
+	)
 }

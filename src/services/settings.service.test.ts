@@ -1,53 +1,84 @@
 import { describe, expect, it, vi } from 'vitest'
 import type NutstorePlugin from '~/index'
 import type { NutstoreLocalSettings } from '~/settings'
-import { ChatboxLocation, SessionAppOpenMode } from '~/settings'
+import {
+	ChatboxLocation,
+	DEFAULT_SETTINGS,
+	SessionAppOpenMode,
+	SyncPolicy,
+} from '~/settings'
 import { ModuleState } from '~/modules/lifecycle'
 import SettingsService from './settings.service'
 import { parseSettingsWhitelistJson } from '~/ai/tools/settings-whitelist'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
+import { MemoryVault } from '@test/harness/memory-vault'
+import { obsidianRuntime } from '@test/obsidian-runtime'
+import { getLocalStateDir } from '~/storage/local-state'
 
 vi.mock('~/i18n', () => ({ default: { t: (key: string) => key } }))
 
-const LOCAL_PATH = '插件/nutstore-sync 🌱/data.local.json'
+const settingsPath = (configDir = '.obsidian') =>
+	`${getLocalStateDir(configDir)}/settings.json`
 
 function fixture(data: unknown, local?: unknown) {
-	const files = new Map<string, string>()
-	if (local !== undefined) files.set(LOCAL_PATH, JSON.stringify(local))
+	const vault = new MemoryVault({ configDir: '.配置 ⚙️' })
+	if (local !== undefined) {
+		vault.seedFile(settingsPath(vault.vault.configDir), JSON.stringify(local))
+	}
 	const saveData = vi.fn(async (_data: unknown) => {})
 	const plugin = {
 		manifest: { dir: '插件/nutstore-sync 🌱' },
 		loadData: async () => structuredClone(data),
 		saveData,
 		applySettings: vi.fn(async () => {}),
-		app: {
-			vault: {
-				adapter: {
-					exists: async (path: string) => files.has(path),
-					read: async (path: string) => files.get(path)!,
-					write: async (path: string, content: string) => {
-						files.set(path, content)
-					},
-				},
-			},
-		},
+		isAccountConfigured: vi.fn(() => false),
+		app: vault.app,
 	} as unknown as NutstorePlugin
-	return { plugin, files, saveData, service: new SettingsService(plugin) }
+	return {
+		plugin,
+		vault,
+		saveData,
+		service: new SettingsService(plugin),
+		localSettingsPath: settingsPath(vault.vault.configDir),
+	}
 }
 
-const readLocal = (files: Map<string, string>) =>
-	JSON.parse(files.get(LOCAL_PATH)!) as NutstoreLocalSettings
+async function readLocal(
+	plugin: NutstorePlugin,
+): Promise<NutstoreLocalSettings> {
+	const service = new SettingsService(plugin)
+	await service.loadSettings()
+	await service.loadLocalSettings()
+	return plugin.localSettings
+}
 
-it('loads the legacy diff3 strategy as safe merge', async () => {
-	const { plugin, service } = fixture({
+const neutralProviderInputs = {
+	'neutral-a': {
+		name: '中性服务 A 🌱',
+		models: { 'model-a': { name: '中性模型 A 🌿' } },
+	},
+	'neutral-b': {
+		name: '中性服务 B 🌱',
+		models: { 'model-b': { name: '中性模型 B 🌿' } },
+	},
+}
+
+it('keeps synchronized settings in data.json and loads the legacy diff3 strategy as safe merge', async () => {
+	const { plugin, service, vault, localSettingsPath } = fixture({
 		conflictStrategy: 'diff3',
 		remoteDir: '样式/示例🌿',
+		account: '示例账号 🌱',
+		ai: { yolo: true },
 	})
-	await service.loadSettings()
+	await service.onload()
 	expect(plugin.settings.conflictStrategy).toBe(
 		ConflictStrategy.NoConflictMerge,
 	)
 	expect(plugin.settings.remoteDir).toBe('样式/示例🌿')
+	expect(plugin.settings.account).toBe('示例账号 🌱')
+	expect(plugin.settings.ai.yolo).toBe(true)
+	expect(plugin.localSettings).not.toHaveProperty('remoteDir')
+	expect(vault.nodes.has(localSettingsPath)).toBe(false)
 	expect(
 		parseSettingsWhitelistJson(JSON.stringify({ conflictStrategy: 'diff3' }))
 			.ok,
@@ -67,18 +98,29 @@ describe('device-local Chatbox location', () => {
 	)
 
 	it('persists the editor choice locally and preserves other AI preferences', async () => {
-		const { plugin, service, files, saveData } = fixture(
+		const { plugin, service, vault, saveData, localSettingsPath } = fixture(
 			{},
 			{
-				ai: { presetModelsUpdatedAt: '2026-01-01' },
+				ai: {
+					presetModelsUpdatedAt: '2026-01-01',
+					sessionAppOpenMode: SessionAppOpenMode.Manual,
+				},
 			},
 		)
 		await service.onload()
 		plugin.localSettings.ai.chatboxLocation = ChatboxLocation.Editor
 		await service.saveLocalSettings()
 		await service.loadLocalSettings()
-		expect(readLocal(files).ai.chatboxLocation).toBe(ChatboxLocation.Editor)
-		expect(plugin.localSettings.ai.presetModelsUpdatedAt).toBe('2026-01-01')
+		expect((await readLocal(plugin)).ai.chatboxLocation).toBe(
+			ChatboxLocation.Editor,
+		)
+		expect(plugin.localSettings.ai.sessionAppOpenMode).toBe(
+			SessionAppOpenMode.Manual,
+		)
+		expect(plugin.localSettings.ai).not.toHaveProperty('presetModelsUpdatedAt')
+		expect(vault.readTextDirect(localSettingsPath)).toContain(
+			'"chatboxLocation":"editor"',
+		)
 		expect(saveData).not.toHaveBeenCalled()
 	})
 })
@@ -96,7 +138,7 @@ describe('device-local session App opening mode', () => {
 	)
 
 	it('persists manual opening independently of the Chatbox location', async () => {
-		const { plugin, service, files, saveData } = fixture(
+		const { plugin, service, saveData } = fixture(
 			{},
 			{
 				ai: { chatboxLocation: ChatboxLocation.Editor },
@@ -106,7 +148,7 @@ describe('device-local session App opening mode', () => {
 		plugin.localSettings.ai.sessionAppOpenMode = SessionAppOpenMode.Manual
 		await service.saveLocalSettings()
 		await service.loadLocalSettings()
-		expect(readLocal(files).ai.sessionAppOpenMode).toBe(
+		expect((await readLocal(plugin)).ai.sessionAppOpenMode).toBe(
 			SessionAppOpenMode.Manual,
 		)
 		expect(plugin.localSettings.ai.chatboxLocation).toBe(ChatboxLocation.Editor)
@@ -115,33 +157,119 @@ describe('device-local session App opening mode', () => {
 })
 
 describe('device-local module states', () => {
-	it('seeds local states once from legacy synced data and drops them from synced data', async () => {
-		const { plugin, files, service } = fixture({
-			remoteDir: '/中性目录 🌱',
-			syncModule: ModuleState.Disabled,
-			aiModule: ModuleState.Enabled,
+	it('migrates the old device file before applying settings', async () => {
+		const { plugin, service, vault, localSettingsPath } = fixture({
+			remoteDir: '同步目录 🌱',
+			configDirSyncMode: null,
+			syncModule: ModuleState.Enabled,
+			aiModule: ModuleState.Disabled,
 		})
+		const legacyPath = `${plugin.manifest.dir}/data.local.json`
+		const legacy = {
+			syncPolicy: SyncPolicy.ReceiveOnly,
+			modules: { sync: ModuleState.Disabled },
+			ai: { chatboxLocation: ChatboxLocation.Editor },
+		}
+		vault.seedFile(legacyPath, JSON.stringify(legacy))
+
 		await service.onload()
-		expect(plugin.localSettings.modules).toEqual({
-			sync: ModuleState.Disabled,
-			ai: ModuleState.Enabled,
+
+		expect(plugin.applySettings).not.toHaveBeenCalled()
+		expect(plugin.settings.configDirSyncMode).toBe('none')
+		expect(plugin.localSettings).toMatchObject({
+			...legacy,
+			modules: { sync: ModuleState.Disabled, ai: ModuleState.Disabled },
 		})
-		expect(readLocal(files).modules.sync).toBe(ModuleState.Disabled)
-		expect(plugin.settings).not.toHaveProperty('syncModule')
-		expect(plugin.settings).not.toHaveProperty('aiModule')
-		expect(plugin.settings.remoteDir).toBe('/中性目录 🌱')
+		expect(JSON.parse(await vault.adapter.read(localSettingsPath))).toEqual(
+			plugin.localSettings,
+		)
+		await service.setModuleState('sync', ModuleState.Enabled)
+		expect((await readLocal(plugin)).modules.sync).toBe(ModuleState.Enabled)
+		expect(JSON.parse(await vault.adapter.read(legacyPath))).toEqual(legacy)
 	})
 
-	it('keeps the local choice when another device syncs a different legacy value', async () => {
-		const { plugin, service } = fixture(
-			{ syncModule: ModuleState.Disabled, aiModule: ModuleState.Disabled },
-			{ modules: { sync: ModuleState.Enabled, ai: ModuleState.Enabled } },
+	it.each([{}, { futureSetting: '示例偏好 🌱' }])(
+		'uses defaults without warning for device settings %j',
+		async (local) => {
+			const { plugin, service, vault, localSettingsPath } = fixture({}, local)
+			await service.onload()
+			await service.setModuleState('sync', ModuleState.Disabled)
+			const noticeCount = obsidianRuntime.notices.length
+			await vault.adapter.write(localSettingsPath, JSON.stringify(local))
+
+			expect((await readLocal(plugin)).modules.sync).toBe(ModuleState.Enabled)
+			expect(obsidianRuntime.notices.slice(noticeCount)).toEqual([])
+			expect(vault.readTextDirect(localSettingsPath)).toBe(
+				JSON.stringify(local),
+			)
+		},
+	)
+
+	it('saves the loaded device settings through the recovery notice', async () => {
+		const syncPolicy = SyncPolicy.ReceiveOnly
+		const { service, vault, localSettingsPath } = fixture({}, { syncPolicy })
+		const button = Object.assign(new EventTarget(), { disabled: false })
+		vi.stubGlobal('createFragment', (build: (fragment: unknown) => void) => {
+			const fragment = { createDiv: vi.fn(), createEl: () => button }
+			build(fragment)
+			return fragment
+		})
+		try {
+			await service.onload()
+			await vault.adapter.write(localSettingsPath, '断写的设置 🌱')
+			await service.loadLocalSettings()
+			expect(vault.readTextDirect(localSettingsPath)).toBe('断写的设置 🌱')
+
+			vault.faults.onWrite = () => new Error('示例写入失败 🧩')
+			button.dispatchEvent(new Event('click'))
+			await vi.waitFor(() => {
+				expect(obsidianRuntime.notices.at(-1)?.message).toBe(
+					'settings.deviceSettingsSaveFailed',
+				)
+			})
+			expect(button.disabled).toBe(false)
+			expect(vault.readTextDirect(localSettingsPath)).toBe('断写的设置 🌱')
+
+			vault.faults.onWrite = undefined
+			button.dispatchEvent(new Event('click'))
+
+			await vi.waitFor(() => {
+				expect(obsidianRuntime.notices.at(-1)?.message).toBe(
+					'settings.deviceSettingsSaved',
+				)
+			})
+			expect(
+				JSON.parse(await vault.adapter.read(localSettingsPath)),
+			).toMatchObject({
+				syncPolicy,
+			})
+		} finally {
+			vi.unstubAllGlobals()
+		}
+	})
+
+	it('keeps the loaded choice if the file is unreadable and uses defaults if it is absent', async () => {
+		const { plugin, service, vault, localSettingsPath } = fixture(
+			{},
+			{ modules: { sync: ModuleState.Enabled } },
 		)
 		await service.onload()
-		expect(plugin.localSettings.modules).toEqual({
-			sync: ModuleState.Enabled,
-			ai: ModuleState.Enabled,
-		})
+		await service.setModuleState('sync', ModuleState.Disabled)
+		await vault.adapter.write(localSettingsPath, '断写的配置 🧩')
+		expect((await readLocal(plugin)).modules.sync).toBe(ModuleState.Disabled)
+		expect(vault.readTextDirect(localSettingsPath)).toBe('断写的配置 🧩')
+		await vault.adapter.remove(localSettingsPath)
+		expect((await readLocal(plugin)).modules.sync).toBe(ModuleState.Enabled)
+		expect(vault.nodes.has(localSettingsPath)).toBe(false)
+	})
+
+	it('uses in-memory defaults for a configured install without a device settings file', async () => {
+		const { plugin, service, vault, localSettingsPath } = fixture({})
+		plugin.isAccountConfigured = () => true
+		await service.onload()
+		expect(plugin.localSettings.modules.sync).toBe(ModuleState.Enabled)
+		expect(plugin.localSettings.syncPolicy).toBe(SyncPolicy.TwoWay)
+		expect(vault.nodes.has(localSettingsPath)).toBe(false)
 	})
 
 	it('defaults to enabled for fresh or corrupt local data', async () => {
@@ -156,11 +284,194 @@ describe('device-local module states', () => {
 	})
 
 	it('persists toggles locally without writing synced data', async () => {
-		const { plugin, files, saveData, service } = fixture({})
+		const { plugin, saveData, service } = fixture({})
 		await service.onload()
 		await service.setModuleState('ai', ModuleState.Disabled)
-		expect(readLocal(files).modules.ai).toBe(ModuleState.Disabled)
+		expect((await readLocal(plugin)).modules.ai).toBe(ModuleState.Disabled)
 		expect(plugin.applySettings).toHaveBeenCalled()
 		expect(saveData).not.toHaveBeenCalled()
+	})
+})
+
+describe('synchronized settings persistence', () => {
+	it('writes every synchronized field to data.json and none to device settings', async () => {
+		const { plugin, service, saveData, vault, localSettingsPath } = fixture({})
+		await service.onload()
+		plugin.settings.account = '示例账号 🌱'
+		plugin.settings.credential = '示例口令 🔑'
+		plugin.settings.ai.defaultModel = undefined
+		await service.saveSettings()
+		expect(saveData.mock.lastCall?.[0]).toMatchObject({
+			account: '示例账号 🌱',
+			credential: '示例口令 🔑',
+		})
+		expect(vault.nodes.has(localSettingsPath)).toBe(false)
+	})
+
+	it('persists a whitelist edit to data.json', async () => {
+		const { plugin, service, saveData } = fixture({})
+		await service.onload()
+		await service.applySettingsPatch({
+			realtimeSync: true,
+			language: 'en',
+			conflictStrategy: ConflictStrategy.LocalPriority,
+		})
+		expect(plugin.settings).toMatchObject({
+			realtimeSync: true,
+			language: 'en',
+			conflictStrategy: ConflictStrategy.LocalPriority,
+		})
+		expect(saveData.mock.lastCall?.[0]).toMatchObject({
+			realtimeSync: true,
+			language: 'en',
+		})
+	})
+
+	it('keeps damaged provider data until the provider configuration is repaired', async () => {
+		const damagedProviders = { 'neutral-a': '损坏的配置 🌱' }
+		const { plugin, service, saveData } = fixture({
+			ai: { providers: damagedProviders },
+		})
+		await service.onload()
+		expect(plugin.settings.ai.providers).toEqual({})
+		await service.saveSettings()
+		expect(saveData.mock.lastCall?.[0]).toMatchObject({
+			ai: { providers: damagedProviders },
+		})
+		const repaired = fixture({ ai: { providers: neutralProviderInputs } })
+		await repaired.service.onload()
+		expect(Object.keys(repaired.plugin.settings.ai.providers)).toEqual([
+			'neutral-a',
+			'neutral-b',
+		])
+	})
+
+	it('appends exact filter rules, deduplicates, serializes concurrent writes, and rolls back on failure', async () => {
+		const { plugin, service, saveData } = fixture({
+			filterRules: {
+				rules: [
+					{
+						expr: '/已忽略 目录 📁',
+						options: { caseSensitive: false },
+						type: 'exclude',
+					},
+				],
+			},
+		})
+		const rerenderIfVisible = vi.fn(async () => {})
+		plugin.settingTab = { rerenderIfVisible } as never
+		await service.onload()
+
+		const added = await service.addExcludedFilterPaths([
+			{ path: '笔记 🌱/测试?*[1].md', isDir: false },
+		])
+		expect(added).toHaveLength(1)
+		expect(added[0].expr).toBe('/笔记 🌱/测试\\?\\*\\[1].md')
+		expect(saveData).toHaveBeenCalledTimes(1)
+		expect(rerenderIfVisible).toHaveBeenCalledTimes(1)
+
+		// Already excluded directly or by an excluded parent directory -> no write.
+		const skipped = await service.addExcludedFilterPaths([
+			{ path: '笔记 🌱/测试?*[1].md', isDir: false },
+			{ path: '已忽略 目录 📁/子文件.md', isDir: false },
+		])
+		expect(skipped).toEqual([])
+		expect(saveData).toHaveBeenCalledTimes(1)
+		expect(rerenderIfVisible).toHaveBeenCalledTimes(1)
+
+		// Concurrent calls run sequentially so both rules persist.
+		let releaseFirstSave!: () => void
+		const firstSaveStarted = new Promise<void>((resolve) => {
+			saveData.mockImplementationOnce(
+				() =>
+					new Promise<void>((done) => {
+						releaseFirstSave = done
+						resolve()
+					}),
+			)
+		})
+		const firstWrite = service.addExcludedFilterPaths([
+			{ path: '并发 甲 🌿.md', isDir: false },
+		])
+		await firstSaveStarted
+		const secondWrite = service.addExcludedFilterPaths([
+			{ path: '并发 乙 📘.md', isDir: false },
+		])
+		releaseFirstSave()
+		await Promise.all([firstWrite, secondWrite])
+		expect(plugin.settings.filterRules.rules.map((r) => r.expr)).toEqual([
+			'/已忽略 目录 📁',
+			'/笔记 🌱/测试\\?\\*\\[1].md',
+			'/并发 甲 🌿.md',
+			'/并发 乙 📘.md',
+		])
+
+		// Failure during saveData rolls back in-memory rules without rerendering settings.
+		const beforeFailure = [...plugin.settings.filterRules.rules]
+		saveData.mockRejectedValueOnce(new Error('disk full'))
+		await expect(
+			service.addExcludedFilterPaths([{ path: '失败 回滚.md', isDir: false }]),
+		).rejects.toThrow('disk full')
+		expect(plugin.settings.filterRules.rules).toEqual(beforeFailure)
+		expect(rerenderIfVisible).toHaveBeenCalledTimes(3)
+	})
+
+	it('preserves damaged device settings on disk and surfaces read failure without overwriting from legacy', async () => {
+		const noticeMessages: string[] = []
+		obsidianRuntime.onNotice = ({ message }) => {
+			noticeMessages.push(
+				typeof message === 'string' ? message : (message.textContent ?? ''),
+			)
+		}
+		try {
+			const { vault, plugin, service, localSettingsPath } = fixture(
+				{
+					modules: { sync: ModuleState.Enabled, ai: ModuleState.Enabled },
+				},
+				undefined,
+			)
+			const rawDamaged = '{not valid json 🌱'
+			vault.seedFile(localSettingsPath, rawDamaged)
+			vault.seedFile(
+				'插件/nutstore-sync 🌱/data.local.json',
+				JSON.stringify({
+					modules: { sync: ModuleState.Disabled, ai: ModuleState.Disabled },
+				}),
+			)
+
+			await service.onload()
+
+			expect(await vault.adapter.read(localSettingsPath)).toBe(rawDamaged)
+			expect(plugin.localSettings.modules).toEqual({
+				sync: ModuleState.Enabled,
+				ai: ModuleState.Enabled,
+			})
+			expect(noticeMessages).toHaveLength(1)
+		} finally {
+			obsidianRuntime.reset()
+		}
+	})
+
+	it('does not share nested DEFAULT_SETTINGS references across loads or mutations', async () => {
+		const first = fixture({})
+		await first.service.onload()
+		first.plugin.settings.skipLargeFiles.maxSize = '25 MB'
+		first.plugin.settings.ai.subagents.explorer.enabled =
+			!DEFAULT_SETTINGS.ai.subagents.explorer.enabled
+		first.plugin.settings.ai.memory.path = '自定义记忆 🌱.md'
+		first.plugin.settings.ai.disabledSkills.push('demo-技能-📘')
+
+		const second = fixture({})
+		await second.service.onload()
+		expect(second.plugin.settings.skipLargeFiles.maxSize).toBe(
+			DEFAULT_SETTINGS.skipLargeFiles.maxSize,
+		)
+		expect(second.plugin.settings.ai.subagents.explorer.enabled).toBe(
+			DEFAULT_SETTINGS.ai.subagents.explorer.enabled,
+		)
+		expect(second.plugin.settings.ai.memory.path).toBe(
+			DEFAULT_SETTINGS.ai.memory.path,
+		)
+		expect(second.plugin.settings.ai.disabledSkills).toEqual([])
 	})
 })

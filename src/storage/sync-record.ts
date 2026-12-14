@@ -1,20 +1,25 @@
 import { SyncRecordModel } from '~/model/sync-record.model'
-import { UseStorageType } from './use-storage'
+import type { SyncLocalState } from './sync-state'
 
 export class SyncRecord {
-	constructor(
-		private namespace: string,
-		private storage: UseStorageType<Map<string, SyncRecordModel>>,
-	) {}
+	private current?: Map<string, SyncRecordModel>
+
+	constructor(readonly storage: SyncLocalState) {}
+
+	private async load() {
+		if (!this.current) {
+			await this.storage.prepareBaseline()
+			const { records } = await this.storage.baseline.read()
+			this.current = records
+		}
+		return this.current
+	}
 
 	async batchDelete(paths: readonly string[]): Promise<void> {
 		if (paths.length === 0) {
 			return
 		}
-		const map = await this.storage.get(this.namespace)
-		if (!map) {
-			return
-		}
+		const map = await this.getRecords()
 		let deleted = false
 		for (const path of paths) {
 			if (map.delete(path)) {
@@ -22,23 +27,25 @@ export class SyncRecord {
 			}
 		}
 		if (deleted) {
-			await this.storage.set(this.namespace, map)
+			await this.setRecords(map)
 		}
 	}
 
 	async getRecords(): Promise<Map<string, SyncRecordModel>> {
-		const map = await this.storage.get(this.namespace)
-		return map ?? new Map()
+		return new Map(await this.load())
 	}
 
 	async setRecords(records: Map<string, SyncRecordModel>) {
-		await this.storage.set(this.namespace, records)
+		await this.storage.prepareBaseline()
+		await this.storage.baseline.write(records)
+		this.current = new Map(records)
 	}
 
 	async getRecord(path: string): Promise<SyncRecordModel | undefined> {
-		const map = await this.storage.get(this.namespace)
-		if (map) {
-			return map.get(path)
+		if (this.current) {
+			return this.current.get(path)
 		}
+		await this.storage.prepareBaseline()
+		return await this.storage.baseline.readRecord(path)
 	}
 }

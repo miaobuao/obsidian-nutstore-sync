@@ -1,50 +1,68 @@
-import { type ModuleState, normalizeModuleState } from '~/modules/lifecycle'
 import { debounce } from 'es-toolkit/compat'
-import { normalizePath, Notice } from 'obsidian'
+import { Notice } from 'obsidian'
+import { join } from 'path-browserify'
 import {
 	sanitizeDefaultSelections,
 	sanitizeProviders,
 } from '~/ai/catalog/config'
-import {
-	normalizeMemoryNotePath,
-	type MemorySettings,
-} from '~/ai/memory/memory-note'
+import { normalizeMemoryNotePath } from '~/ai/memory/memory-note'
 import {
 	applyNormalizedSettingsPatch,
 	type NormalizedSettingsPatch,
 } from '~/ai/tools/settings-whitelist'
 import i18n from '~/i18n'
+import { migrateDeviceSettings } from '~/migrations/device-settings'
+import {
+	migrateSyncedSettings,
+	type LegacyDeviceModules,
+} from '~/migrations/synced-settings'
+import { type ModuleState, normalizeModuleState } from '~/modules/lifecycle'
 import {
 	ChatboxLocation,
-	SessionAppOpenMode,
 	DEFAULT_LOCAL_SETTINGS,
 	DEFAULT_SETTINGS,
 	type FeatureModule,
 	type NutstoreLocalSettings,
 	type NutstoreSettings,
+	SessionAppOpenMode,
+	SyncPolicy,
 } from '~/settings'
+import { getLocalStateDir, LocalState } from '~/storage/local-state'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import { DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE } from '~/utils/download-chunk-size'
-import { migrateLegacyFilterRules } from '~/utils/glob-match'
+import { AsyncMutex } from '~/utils/async-lock'
+import {
+	appendExcludePathRules,
+	type FilterPathTarget,
+	type GlobFilterRule,
+} from '~/utils/glob-match'
 import logger from '~/utils/logger'
 import type NutstorePlugin from '..'
 import { BaseService } from './service.interface'
 
-/** Earlier builds stored module states in the synced `data.json`. */
-interface LegacyModuleSettings {
-	syncModule?: unknown
-	aiModule?: unknown
-}
-
 export default class SettingsService extends BaseService {
 	private reloadSettingsPromise: Promise<void> | null = null
-	private legacyModules: Partial<Record<FeatureModule, unknown>> = {}
+	private invalidProviders?: {
+		source: unknown
+		fallback: NutstoreSettings['ai']['providers']
+	}
+	private deviceSettingsNotice?: Notice
+	private legacyModules: LegacyDeviceModules = {}
+	private readonly filterRulesMutex = new AsyncMutex()
 	private readonly debouncedReloadSettingsFromDisk = debounce(() => {
 		void this.reloadSettingsFromDisk()
 	}, 500)
 
 	constructor(private plugin: NutstorePlugin) {
 		super()
+	}
+
+	private get localState() {
+		return new LocalState(
+			this.plugin.app.vault,
+			join(getLocalStateDir(this.plugin.app.vault.configDir), 'settings.json'),
+			isRecord,
+		)
 	}
 
 	override async onload() {
@@ -54,91 +72,122 @@ export default class SettingsService extends BaseService {
 
 	override onunload() {
 		this.debouncedReloadSettingsFromDisk.cancel()
+		this.deviceSettingsNotice?.hide()
 	}
 
 	async loadSettings() {
-		const loadedSettings = (await this.plugin.loadData()) as unknown
-		const storedSettings =
-			loadedSettings && typeof loadedSettings === 'object'
-				? (loadedSettings as Partial<NutstoreSettings>)
-				: {}
+		this.invalidProviders = undefined
+		const loaded = (await this.plugin.loadData()) as unknown
 		const {
-			syncModule: legacySyncModule,
-			aiModule: legacyAiModule,
-			conflictStrategy: storedStrategy,
-			...syncedSettings
-		} = storedSettings as Omit<Partial<NutstoreSettings>, 'conflictStrategy'> &
-			LegacyModuleSettings & { conflictStrategy?: unknown }
-		// Module states moved to device-local settings; keep the old synced
-		// values only as a one-time seed for devices without a local choice.
-		this.legacyModules = {
-			sync: legacySyncModule,
-			ai: legacyAiModule,
-		}
-		this.plugin.settings = Object.assign({}, DEFAULT_SETTINGS, syncedSettings)
-		this.plugin.settings.conflictStrategy =
-			Object.values(ConflictStrategy).find(
-				(strategy) => strategy === storedStrategy,
-			) ?? ConflictStrategy.NoConflictMerge
-		// Stored data may predate the unified `{ rules }` shape and still use
-		// the legacy `{ exclusionRules, inclusionRules }` split; the parameter
-		// type accepts both.
-		const migratedFilterRules = migrateLegacyFilterRules(
-			this.plugin.settings.filterRules,
+			settings: stored,
+			legacy,
+			changed,
+		} = migrateSyncedSettings(asRecord(loaded) ?? {})
+		this.legacyModules = legacy
+		const settings = Object.assign(
+			{},
+			DEFAULT_SETTINGS,
+			stored,
+		) as NutstoreSettings
+		settings.conflictStrategy = firstEnum(
+			Object.values(ConflictStrategy),
+			DEFAULT_SETTINGS.conflictStrategy,
+			stored.conflictStrategy,
 		)
-		// Always normalize so the runtime never sees an undefined rules list;
-		// persist only when a legacy split shape actually required migration.
-		this.plugin.settings.filterRules = { rules: migratedFilterRules.rules }
-		if (migratedFilterRules.migrated) {
-			// saveData is used instead of saveSettings to avoid touching
-			// services that may not be initialized during onload.
-			await this.plugin.saveData(this.plugin.settings)
+		settings.configDirSyncMode = firstEnum(
+			['none', 'bookmarks', 'all'],
+			DEFAULT_SETTINGS.configDirSyncMode,
+			stored.configDirSyncMode,
+		)
+		settings.filterRules = {
+			rules:
+				readFilterRules(stored.filterRules) ??
+				cloneFilterRules(DEFAULT_SETTINGS.filterRules.rules),
 		}
-		this.plugin.settings.mobileAppDownloadFileChunkSize ||=
-			(this.plugin.settings as { downloadChunkSize?: string })
-				.downloadChunkSize || DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE
-		this.plugin.settings.ai ??= {
-			providers: {},
-			defaultModel: undefined,
-			yolo: false,
-			disabledSkills: [],
+		settings.mobileAppDownloadFileChunkSize ||=
+			DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE
+		const rawSkipLargeFiles = asRecord(stored.skipLargeFiles)
+		settings.skipLargeFiles = {
+			maxSize:
+				typeof rawSkipLargeFiles?.maxSize === 'string'
+					? rawSkipLargeFiles.maxSize
+					: DEFAULT_SETTINGS.skipLargeFiles.maxSize,
+		}
+		const rawAi = asRecord(stored.ai)
+		const rawSubagents = asRecord(rawAi?.subagents)
+		const rawExplorer = asRecord(rawSubagents?.explorer)
+		const rawMemory = asRecord(rawAi?.memory)
+		const rawGateway = asRecord(rawAi?.nutstoreLlmGateway)
+		const rawPendingAuth = asRecord(rawGateway?.pendingAuthorization)
+		settings.ai = {
+			...(rawAi ?? {}),
+			providers: (rawAi?.providers ??
+				{}) as NutstoreSettings['ai']['providers'],
+			defaultModel:
+				rawAi?.defaultModel as NutstoreSettings['ai']['defaultModel'],
+			yolo:
+				typeof rawAi?.yolo === 'boolean'
+					? rawAi.yolo
+					: DEFAULT_SETTINGS.ai.yolo,
 			subagents: {
-				explorer: { enabled: false },
+				...(rawSubagents ?? {}),
+				explorer: {
+					...(rawExplorer ?? {}),
+					enabled:
+						typeof rawExplorer?.enabled === 'boolean'
+							? rawExplorer.enabled
+							: DEFAULT_SETTINGS.ai.subagents.explorer.enabled,
+					model:
+						rawExplorer?.model as NutstoreSettings['ai']['subagents']['explorer']['model'],
+				},
 			},
-			memory: { ...DEFAULT_SETTINGS.ai.memory },
-		}
-		this.plugin.settings.ai.subagents ??= {
-			explorer: { enabled: false },
-		}
-		this.plugin.settings.ai.subagents.explorer ??= { enabled: false }
-		this.plugin.settings.ai.subagents.explorer.enabled ??= false
-		const memory: Partial<MemorySettings> = this.plugin.settings.ai.memory ?? {}
-		this.plugin.settings.ai.memory = {
-			enabled: memory.enabled ?? DEFAULT_SETTINGS.ai.memory.enabled,
-			path:
-				normalizeMemoryNotePath(memory.path ?? '') ??
-				DEFAULT_SETTINGS.ai.memory.path,
-		}
-		this.plugin.settings.ai.disabledSkills = [
-			...new Set(
-				(Array.isArray(this.plugin.settings.ai.disabledSkills)
-					? this.plugin.settings.ai.disabledSkills
-					: []
-				).filter(
-					(name): name is string => typeof name === 'string' && name.length > 0,
+			memory: {
+				enabled:
+					typeof rawMemory?.enabled === 'boolean'
+						? rawMemory.enabled
+						: DEFAULT_SETTINGS.ai.memory.enabled,
+				path:
+					normalizeMemoryNotePath(
+						typeof rawMemory?.path === 'string' ? rawMemory.path : '',
+					) ?? DEFAULT_SETTINGS.ai.memory.path,
+			},
+			disabledSkills: [
+				...new Set(
+					(Array.isArray(rawAi?.disabledSkills)
+						? rawAi.disabledSkills
+						: []
+					).filter(
+						(name): name is string =>
+							typeof name === 'string' && name.length > 0,
+					),
 				),
-			),
-		]
-		this.plugin.settings.ai.nutstoreLlmGateway ??= {}
-		if (Array.isArray(this.plugin.settings.ai.providers)) {
-			this.plugin.settings.ai.providers = {}
+			],
+			nutstoreLlmGateway: {
+				...(rawGateway ?? {}),
+				...(rawPendingAuth
+					? { pendingAuthorization: { ...rawPendingAuth } }
+					: {}),
+			} as NutstoreSettings['ai']['nutstoreLlmGateway'],
 		}
-		let providersValid = true
+		const providers = settings.ai.providers
 		try {
-			this.plugin.settings.ai.providers = sanitizeProviders(
-				this.plugin.settings.ai.providers ?? {},
+			settings.ai.providers = sanitizeProviders(
+				Array.isArray(providers) ? {} : (providers ?? {}),
+			)
+			settings.ai.defaultModel = sanitizeDefaultSelections(
+				settings.ai.providers,
+				settings.ai.defaultModel,
+			)
+			settings.ai.subagents.explorer.model = sanitizeDefaultSelections(
+				settings.ai.providers,
+				settings.ai.subagents.explorer.model,
 			)
 		} catch (error) {
+			const fallback = {}
+			this.invalidProviders = { source: providers, fallback }
+			settings.ai.providers = fallback
+			settings.ai.defaultModel = undefined
+			settings.ai.subagents.explorer.model = undefined
 			logger.error(error)
 			const detail =
 				error instanceof Error ? error.message : 'Unknown validation error'
@@ -148,20 +197,29 @@ export default class SettingsService extends BaseService {
 				}),
 				10000,
 			)
-			providersValid = false
 		}
-		this.plugin.settings.ai.defaultModel = providersValid
-			? sanitizeDefaultSelections(
-					this.plugin.settings.ai.providers,
-					this.plugin.settings.ai.defaultModel,
-				)
-			: undefined
+		this.plugin.settings = settings
+		if (changed) await this.saveSyncedSettings()
 	}
 
 	async saveSettings() {
 		// Begin revocation before the first persistence await.
 		const applied = this.plugin.applySettings()
-		await Promise.all([this.plugin.saveData(this.plugin.settings), applied])
+		await Promise.all([this.saveSyncedSettings(), applied])
+	}
+
+	private saveSyncedSettings() {
+		const settings = this.plugin.settings
+		const payload: Record<string, unknown> = {
+			...settings,
+			...this.legacyModules,
+		}
+		const ai = settings.ai
+		// An explicit provider edit replaces the fallback object.
+		if (this.invalidProviders?.fallback === ai.providers) {
+			payload.ai = { ...ai, providers: this.invalidProviders.source }
+		}
+		return this.plugin.saveData(payload)
 	}
 
 	async applySettingsPatch(patch: NormalizedSettingsPatch) {
@@ -170,61 +228,114 @@ export default class SettingsService extends BaseService {
 		await this.plugin.settingTab?.rerenderIfVisible()
 	}
 
-	async loadLocalSettings() {
-		const path = normalizePath(`${this.plugin.manifest.dir}/data.local.json`)
-		let stored: Partial<NutstoreLocalSettings> = {}
-		try {
-			if (await this.plugin.app.vault.adapter.exists(path)) {
-				const parsed = JSON.parse(
-					await this.plugin.app.vault.adapter.read(path),
-				) as unknown
-				if (parsed && typeof parsed === 'object') stored = parsed
+	/**
+	 * Appends exact-path exclude rules for targets that are not yet excluded,
+	 * serializing concurrent additions and rolling back on persistence failure.
+	 */
+	async addExcludedFilterPaths(
+		targets: readonly FilterPathTarget[],
+	): Promise<GlobFilterRule[]> {
+		return this.filterRulesMutex.runExclusive(async () => {
+			const previousRules = this.plugin.settings.filterRules.rules
+			const { rules: nextRules, added } = appendExcludePathRules(
+				previousRules,
+				targets,
+			)
+			if (added.length === 0) return []
+			this.plugin.settings.filterRules = { rules: nextRules }
+			try {
+				await this.saveSettings()
+			} catch (error) {
+				this.plugin.settings.filterRules = { rules: previousRules }
+				throw error
 			}
-		} catch {
-			stored = {}
+			await this.plugin.settingTab?.rerenderIfVisible()
+			return added
+		})
+	}
+
+	async loadLocalSettings() {
+		let stored: Record<string, unknown> | undefined
+		let damaged: boolean
+		const current = asRecord(this.plugin.localSettings)
+		try {
+			const result = await migrateDeviceSettings({
+				vault: this.plugin.app.vault,
+				legacyDir: this.plugin.manifest.dir,
+				legacyModules: this.legacyModules,
+				checkpoint: this.localState,
+				normalize: (legacy) => ({ ...normalizeLocalSettings(legacy) }),
+			})
+			stored = result.value
+			damaged = result.damaged
+		} catch (error) {
+			logger.error('Could not read device settings', error)
+			damaged = true
 		}
-		const storedModules: Partial<Record<FeatureModule, unknown>> =
-			stored.modules ?? {}
-		const migrateModules =
-			storedModules.sync === undefined || storedModules.ai === undefined
-		this.plugin.localSettings = {
-			...DEFAULT_LOCAL_SETTINGS,
-			...stored,
-			ai: {
-				...stored.ai,
-				chatboxLocation:
-					stored.ai?.chatboxLocation === ChatboxLocation.Editor
-						? ChatboxLocation.Editor
-						: ChatboxLocation.Sidebar,
-				sessionAppOpenMode:
-					stored.ai?.sessionAppOpenMode === SessionAppOpenMode.Manual
-						? SessionAppOpenMode.Manual
-						: SessionAppOpenMode.Automatic,
-			},
-			modules: {
-				sync: normalizeModuleState(
-					storedModules.sync ?? this.legacyModules.sync,
-				),
-				ai: normalizeModuleState(storedModules.ai ?? this.legacyModules.ai),
-			},
-		}
-		if (migrateModules) await this.saveLocalSettings()
+		this.plugin.localSettings = normalizeLocalSettings(
+			stored ?? (damaged ? current : undefined),
+		)
+		this.deviceSettingsNotice?.hide()
+		this.deviceSettingsNotice = undefined
+		if (damaged) this.showDeviceSettingsReadFailure()
 	}
 
 	/** Module states are device-local: persist locally and reconcile lifetimes. */
 	async setModuleState(module: FeatureModule, state: ModuleState) {
 		this.plugin.localSettings.modules[module] = state
-		// Begin revocation before the first persistence await.
-		const applied = this.plugin.applySettings()
-		await Promise.all([this.saveLocalSettings(), applied])
+		await this.saveLocalSettings()
 	}
 
 	async saveLocalSettings() {
-		const path = normalizePath(`${this.plugin.manifest.dir}/data.local.json`)
-		await this.plugin.app.vault.adapter.write(
-			path,
-			JSON.stringify(this.plugin.localSettings, null, 2),
-		)
+		// Begin reconciliation before the first persistence await.
+		const applied = this.plugin.applySettings()
+		await Promise.all([this.writeLocalSettings(), applied])
+	}
+
+	private showDeviceSettingsReadFailure() {
+		const message = i18n.t('settings.deviceReadFailed')
+		if (typeof createFragment !== 'function') {
+			this.deviceSettingsNotice = new Notice(message)
+			return
+		}
+		const fragment = createFragment((el) => {
+			el.createDiv({ text: message })
+			const button = el.createEl('button', {
+				text: i18n.t('settings.saveCurrentDeviceSettings'),
+				attr: { type: 'button' },
+			})
+			const save = async () => {
+				button.disabled = true
+				try {
+					if (!(await this.localState.read()).value) {
+						await this.writeLocalSettings()
+						new Notice(i18n.t('settings.deviceSettingsSaved'))
+					}
+					notice.hide()
+				} catch (error) {
+					logger.error('Could not save current device settings', error)
+					new Notice(i18n.t('settings.deviceSettingsSaveFailed'))
+					button.disabled = false
+				}
+			}
+			button.addEventListener('click', (event) => {
+				event.stopPropagation()
+				void save()
+			})
+		})
+		const notice = new Notice(fragment, 0)
+		this.deviceSettingsNotice = notice
+	}
+
+	private async writeLocalSettings() {
+		const local = this.plugin.localSettings
+		await this.localState.write({
+			...local,
+			ai: { ...local.ai },
+			modules: { ...local.modules },
+		})
+		this.deviceSettingsNotice?.hide()
+		this.deviceSettingsNotice = undefined
 	}
 
 	scheduleReloadSettingsFromDisk() {
@@ -262,4 +373,79 @@ export default class SettingsService extends BaseService {
 			}
 		}
 	}
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+	return isRecord(value) ? value : undefined
+}
+
+function isGlobFilterRuleValue(value: unknown): value is GlobFilterRule {
+	if (!isRecord(value)) return false
+	if (typeof value.expr !== 'string') return false
+	if (value.type !== 'include' && value.type !== 'exclude') return false
+	if (value.disabled !== undefined && typeof value.disabled !== 'boolean') {
+		return false
+	}
+	return (
+		isRecord(value.options) && typeof value.options.caseSensitive === 'boolean'
+	)
+}
+
+function normalizeLocalSettings(
+	stored: Record<string, unknown> | undefined,
+): NutstoreLocalSettings {
+	const ai = asRecord(stored?.ai)
+	const modules = asRecord(stored?.modules)
+	return {
+		syncPolicy: firstEnum(
+			Object.values(SyncPolicy),
+			DEFAULT_LOCAL_SETTINGS.syncPolicy,
+			stored?.syncPolicy,
+		),
+		modules: {
+			sync: normalizeModuleState(modules?.sync),
+			ai: normalizeModuleState(modules?.ai),
+		},
+		ai: {
+			chatboxLocation: firstEnum(
+				Object.values(ChatboxLocation),
+				DEFAULT_LOCAL_SETTINGS.ai.chatboxLocation,
+				ai?.chatboxLocation,
+			),
+			sessionAppOpenMode: firstEnum(
+				Object.values(SessionAppOpenMode),
+				DEFAULT_LOCAL_SETTINGS.ai.sessionAppOpenMode,
+				ai?.sessionAppOpenMode,
+			),
+		},
+	}
+}
+
+function firstEnum<T extends string>(
+	options: readonly T[],
+	fallback: T,
+	...values: unknown[]
+): T {
+	return (
+		values.find(
+			(value): value is T =>
+				typeof value === 'string' && options.includes(value as T),
+		) ?? fallback
+	)
+}
+
+function readFilterRules(value: unknown): GlobFilterRule[] | undefined {
+	if (!isRecord(value)) return undefined
+	const { rules } = value
+	return Array.isArray(rules) && rules.every(isGlobFilterRuleValue)
+		? rules
+		: undefined
+}
+
+function cloneFilterRules(rules: readonly GlobFilterRule[]): GlobFilterRule[] {
+	return rules.map((rule) => ({ ...rule, options: { ...rule.options } }))
 }

@@ -1,5 +1,3 @@
-import ModuleSettings from './module'
-import { ModuleState } from '~/modules/lifecycle'
 import {
 	App,
 	Platform,
@@ -9,7 +7,7 @@ import {
 	type SettingDefinitionRender,
 } from 'obsidian'
 import { Subscription } from 'rxjs'
-import { AIProviderConfigs, AIProviderDefinitions } from '~/ai/core/types'
+import { AIProviderConfigs } from '~/ai/core/types'
 import {
 	DEFAULT_MEMORY_NOTE_PATH,
 	type MemorySettings,
@@ -18,27 +16,29 @@ import { onNutstoreLlmGatewayAuth } from '~/events/nutstore-llm-gateway-auth'
 import { onSsoReceive } from '~/events/sso-receive'
 import i18n from '~/i18n'
 import type NutstorePlugin from '~/index'
+import { ModuleState } from '~/modules/lifecycle'
 import type { NutstoreLlmGatewayAuthSettings } from '~/services/nutstore-llm-gateway.service'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
-import { DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE } from '~/utils/download-chunk-size'
-import { CONFLICT_STAGING_GLOB } from '~/utils/config-dir-rules'
-import { GlobFilterRule } from '~/utils/glob-match'
 import { toggleClassTokens } from '~/utils/class-tokens'
-import AccountSettings from './sync/account'
-import AISettings from './ai/settings'
-import AIPreferencesSettings from './ai/preferences'
+import { CONFLICT_STAGING_GLOB } from '~/utils/config-dir-rules'
+import { DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE } from '~/utils/download-chunk-size'
+import { GlobFilterRule } from '~/utils/glob-match'
 import MemorySettingsSection from './ai/memory'
+import AIPreferencesSettings from './ai/preferences'
+import AISettings from './ai/settings'
 import SkillsSettingsSection from './ai/skills'
 import SubagentSettingsSection from './ai/subagents'
+import ModuleSettings from './module'
+import BaseSettings from './settings.base'
+import AccountSettings from './sync/account'
 import AutomationSettings from './sync/automation'
+import SyncBackupReminderSettings from './sync/backup-reminder'
 import FilterSettings from './sync/filter'
 import InterfaceSettings from './sync/interface'
 import SynchronizationSettings from './sync/synchronization'
 import TransferSettings from './sync/transfer'
-import PluginRuntimeInfoSettings from './troubleshooting/plugin-runtime-info'
-import BaseSettings from './settings.base'
-import SyncBackupReminderSettings from './sync/backup-reminder'
 import { SETTINGS_TABS, SettingsTabKey } from './tabs'
+import PluginRuntimeInfoSettings from './troubleshooting/plugin-runtime-info'
 import TroubleshootingSettings from './troubleshooting/settings'
 
 export enum SyncMode {
@@ -135,20 +135,21 @@ export function getSyncPolicyNameI18nKey(
 	}
 }
 
-export interface NutstoreSettings {
-	account: string
+export interface NutstoreCredentials {
 	credential: string
+	oauthResponseText: string
+}
+
+export interface NutstoreSettings extends NutstoreCredentials {
+	account: string
 	nutstoreEnterpriseBaseUrl: string
 	remoteDir: string
 	conflictStrategy: ConflictStrategy
-	oauthResponseText: string
 	loginMode: 'manual' | 'sso'
 	confirmBeforeSync: boolean
 	confirmBeforeDeleteInAutoSync: boolean
 	syncMode: SyncMode
-	filterRules: {
-		rules: GlobFilterRule[]
-	}
+	filterRules: { rules: GlobFilterRule[] }
 	skipLargeFiles: {
 		maxSize: string
 	}
@@ -169,7 +170,7 @@ export interface NutstoreSettings {
 		disabledSkills: string[]
 		nutstoreLlmGateway?: NutstoreLlmGatewayAuthSettings
 	}
-	configDirSyncMode?: 'none' | 'bookmarks' | 'all'
+	configDirSyncMode: 'none' | 'bookmarks' | 'all'
 }
 
 export interface SubagentSettings {
@@ -188,6 +189,35 @@ function exclude(expr: string): GlobFilterRule {
 	}
 }
 
+const DEFAULT_FILTER_RULES: GlobFilterRule[] = [
+	CONFLICT_STAGING_GLOB,
+	'**/__MACOSX',
+	'**/.DS_Store',
+	'**/.env',
+	'**/.nomedia',
+	'**/.env.*',
+	'**/.git',
+	'**/.github',
+	'**/.gitlab',
+	'**/.idea',
+	'**/.svn',
+	'**/.trash',
+	'**/.vscode',
+	'**/.codex',
+	'**/.opencode',
+	'**/.claude',
+	'**/.cursor',
+	'**/~$*.doc',
+	'**/~$*.docx',
+	'**/~$*.ppt',
+	'**/~$*.pptx',
+	'**/~$*.xls',
+	'**/~$*.xlsx',
+	'**/desktop.ini',
+	'**/node_modules',
+	'**/Thumbs.db',
+].map(exclude)
+
 export const DEFAULT_SETTINGS: NutstoreSettings = {
 	account: '',
 	credential: '',
@@ -199,36 +229,7 @@ export const DEFAULT_SETTINGS: NutstoreSettings = {
 	confirmBeforeSync: true,
 	confirmBeforeDeleteInAutoSync: true,
 	syncMode: SyncMode.LOOSE,
-	filterRules: {
-		rules: [
-			CONFLICT_STAGING_GLOB,
-			'**/__MACOSX',
-			'**/.DS_Store',
-			'**/.env',
-			'**/.nomedia',
-			'**/.env.*',
-			'**/.git',
-			'**/.github',
-			'**/.gitlab',
-			'**/.idea',
-			'**/.svn',
-			'**/.trash',
-			'**/.vscode',
-			'**/.codex',
-			'**/.opencode',
-			'**/.claude',
-			'**/.cursor',
-			'**/~$*.doc',
-			'**/~$*.docx',
-			'**/~$*.ppt',
-			'**/~$*.pptx',
-			'**/~$*.xls',
-			'**/~$*.xlsx',
-			'**/desktop.ini',
-			'**/node_modules',
-			'**/Thumbs.db',
-		].map(exclude),
-	},
+	filterRules: { rules: DEFAULT_FILTER_RULES },
 	skipLargeFiles: {
 		maxSize: '30 MB',
 	},
@@ -254,10 +255,7 @@ export const DEFAULT_SETTINGS: NutstoreSettings = {
 /** Feature modules whose on/off state is a per-device choice. */
 export type FeatureModule = 'sync' | 'ai'
 
-/**
- * Device-local settings live in `data.local.json`, which config-dir sync never
- * transfers. Anything that must not propagate between devices belongs here.
- */
+/** Device-local settings never ride along in the synchronized `data.json`. */
 export interface NutstoreLocalSettings {
 	syncPolicy: SyncPolicy
 	/** Disabling a module on one device must not disable it on others. */
@@ -267,8 +265,6 @@ export interface NutstoreLocalSettings {
 		chatboxLocation: ChatboxLocation
 		/** Controls automatic App restoration when entering a chat session. */
 		sessionAppOpenMode: SessionAppOpenMode
-		presetModels?: AIProviderDefinitions
-		presetModelsUpdatedAt?: string
 	}
 }
 
@@ -280,6 +276,30 @@ export const DEFAULT_LOCAL_SETTINGS: NutstoreLocalSettings = {
 		sessionAppOpenMode: SessionAppOpenMode.Automatic,
 	},
 }
+
+/** The subset a sync engine needs; this is a projection, not persisted data. */
+export type NutstoreSyncSettings = Pick<
+	NutstoreSettings,
+	| 'account'
+	| 'loginMode'
+	| 'nutstoreEnterpriseBaseUrl'
+	| 'remoteDir'
+	| 'conflictStrategy'
+	| 'configDirSyncMode'
+>
+
+/** Everything needed to authenticate one Nutstore connection. */
+export type NutstoreConnection = Pick<
+	NutstoreSettings,
+	'account' | 'loginMode' | 'nutstoreEnterpriseBaseUrl'
+> &
+	NutstoreCredentials
+
+/** The provider catalog plus the default model selection. */
+export type AiModelSettings = Pick<
+	NutstoreSettings['ai'],
+	'providers' | 'defaultModel'
+>
 
 export class NutstoreSettingTab extends PluginSettingTab {
 	plugin: NutstorePlugin

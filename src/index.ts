@@ -9,21 +9,23 @@ import { toBase64 } from 'js-base64'
 import { normalizePath, Plugin } from 'obsidian'
 import { registerChatboxAiIcon } from './assets/icons/obsidian-nutstore-ai-icon'
 import i18n from './i18n'
+import { AiModule } from './modules/ai-module'
+import { ModuleState } from './modules/lifecycle'
+import { SyncModule } from './modules/sync-module'
 import I18nService from './services/i18n.service'
 import LoggerService from './services/logger.service'
 import ProtocolService from './services/protocol.service'
 import SettingsService from './services/settings.service'
 import {
+	NutstoreConnection,
 	NutstoreLocalSettings,
-	NutstoreSettings,
 	NutstoreSettingTab,
+	NutstoreSettings,
+	NutstoreSyncSettings,
 } from './settings'
 import { decryptOAuthResponse } from './utils/decrypt-ticket-response'
-import { stdRemotePath } from './utils/std-remote-path'
-import { SyncModule } from './modules/sync-module'
-import { AiModule } from './modules/ai-module'
-import { ModuleState } from './modules/lifecycle'
 import logger from './utils/logger'
+import { stdRemotePath } from './utils/std-remote-path'
 
 export default class NutstorePlugin extends Plugin {
 	declare public settings: NutstoreSettings
@@ -39,15 +41,22 @@ export default class NutstorePlugin extends Plugin {
 	public readonly sync = new SyncModule(this)
 	public readonly ai = new AiModule(this)
 	private loaded = false
+	private unloaded = false
 
 	async onload() {
+		this.unloaded = false
 		this.loggerService.onload()
 		await this.settingsService.onload()
+		if (this.unloaded) return
 		await this.i18nService.onload()
+		if (this.unloaded) return
+		await this.ai.models.initializeFromCache()
+		if (this.unloaded) return
 		registerChatboxAiIcon()
 		this.settingTab = new NutstoreSettingTab(this.app, this)
 		this.loaded = true
 		await this.applySettings()
+		if (this.unloaded) return
 		this.sync.registerViews()
 		this.ai.registerViews()
 		this.protocolService.onload()
@@ -69,12 +78,12 @@ export default class NutstorePlugin extends Plugin {
 		await this.i18nService.update()
 		if (this.sync.lifecycle.active) await this.sync.scheduled.updateInterval()
 		if (this.ai.lifecycle.active) {
-			this.ai.models.initializeFromLocalSettings()
 			await this.ai.chat.handleSettingsChanged()
 		}
 	}
 
 	onunload() {
+		this.unloaded = true
 		this.loaded = false
 		this.settingTab?.unload()
 		this.settingsService.onunload()
@@ -92,51 +101,63 @@ export default class NutstorePlugin extends Plugin {
 		this.sync.ribbon.update()
 	}
 
-	async getDecryptedOAuthInfo() {
-		return decryptOAuthResponse(this.settings.oauthResponseText)
+	getConnectionSnapshot(
+		settings: NutstoreSyncSettings = this.settings,
+	): NutstoreConnection {
+		return {
+			account: settings.account,
+			loginMode: settings.loginMode,
+			nutstoreEnterpriseBaseUrl: settings.nutstoreEnterpriseBaseUrl,
+			credential: this.settings.credential,
+			oauthResponseText: this.settings.oauthResponseText,
+		}
 	}
 
-	async getToken() {
+	async getDecryptedOAuthInfo(connection = this.getConnectionSnapshot()) {
+		return decryptOAuthResponse(connection.oauthResponseText)
+	}
+
+	async getToken(connection = this.getConnectionSnapshot()) {
 		let token
-		if (this.settings.loginMode === 'sso') {
+		if (connection.loginMode === 'sso') {
 			let oauth
 			try {
-				oauth = await this.getDecryptedOAuthInfo()
+				oauth = await this.getDecryptedOAuthInfo(connection)
 			} catch {
 				throw new Error(i18n.t('sync.error.ssoTokenInvalid'))
 			}
 			token = `${oauth.username}:${oauth.access_token}`
 		} else {
-			token = `${this.settings.account}:${this.settings.credential}`
+			token = `${connection.account}:${connection.credential}`
 		}
 		return toBase64(token)
 	}
 
-	async getRemoteAccountId() {
-		if (this.settings.loginMode === 'sso') {
-			return (await this.getDecryptedOAuthInfo()).username.trim()
+	async getRemoteAccountId(connection = this.getConnectionSnapshot()) {
+		if (connection.loginMode === 'sso') {
+			return (await this.getDecryptedOAuthInfo(connection)).username.trim()
 		}
-		return this.settings.account.trim()
+		return connection.account.trim()
 	}
 
 	/**
 	 * 检查账号配置是否完整
 	 * @returns true 表示配置完整，false 表示未配置或配置不完整
 	 */
-	isAccountConfigured(): boolean {
-		if (this.settings.loginMode === 'sso') {
+	isAccountConfigured(connection = this.getConnectionSnapshot()): boolean {
+		if (connection.loginMode === 'sso') {
 			// SSO 模式：检查是否有 OAuth 响应数据
 			return (
-				!!this.settings.oauthResponseText &&
-				this.settings.oauthResponseText.trim() !== ''
+				!!connection.oauthResponseText &&
+				connection.oauthResponseText.trim() !== ''
 			)
 		} else {
 			// 手动模式：检查账号和凭证是否都已填写
 			return (
-				!!this.settings.account &&
-				this.settings.account.trim() !== '' &&
-				!!this.settings.credential &&
-				this.settings.credential.trim() !== ''
+				!!connection.account &&
+				connection.account.trim() !== '' &&
+				!!connection.credential &&
+				connection.credential.trim() !== ''
 			)
 		}
 	}
