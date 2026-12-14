@@ -6,52 +6,35 @@ import { ChatSessionIndexItem } from '~/ai/chat/domain'
 import { deriveTitle } from '~/ai/chat/messages/message-utils'
 import type { ChatState } from '~/ai/chat/runtime/chat-state'
 import type { Selection } from '~/ai/chat/runtime/selection'
-import type { ChatMetaRecord } from '~/storage'
 import {
 	SessionFileCorruptError,
 	SessionsFileBackend,
 	getChatSessionPath,
 	type ChatMetaFile,
+	type ChatMetaSessionInfo,
 	type ChatSessionFilePayload,
 } from '~/ai/chat/session/session-files'
 import i18n from '~/i18n'
 import {
 	decodeChatSessionFromStorage,
 	encodeChatSessionForStorage,
-	type PersistedChatSession,
 } from '~/ai/chat/session/session-persistence'
+import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
+import { migrateChatSession } from '~/migrations/chat/session'
 import {
-	UnsupportedChatSchemaVersionError,
-	migrateChatSession,
-	normalizeLegacySession,
-} from '~/ai/chat/session/session-migration'
+	readLegacyChatSession,
+	type SessionLegacyStore,
+} from '~/ai/chat/session/legacy-session-store'
+import {
+	importLegacyChatSessions,
+	type LegacyMigrationResult,
+} from '~/migrations/chat/indexed-db'
+import type { LocalState } from '~/storage/local-state'
 import type { ChatAgentState, ReversibleToolOp } from '~/ai/chat/types'
 import { normalizeReversibleToolOpRecord } from '~/ai/chat/messages/reversible-op-utils'
 import { MASTER_AGENT_ID } from '~/ai/chat/agents/registry'
 import { normalizeRehydratedExecution } from '~/ai/chat/session/rehydration-execution'
 import logger from '~/utils/logger'
-
-/**
- * Optional access to the legacy IndexedDB-backed session storage. Used once to
- * migrate existing sessions into vault JSON files and as a read fallback for
- * sessions whose file is not present on disk. Kept behind an interface so the
- * store stays testable without a live IndexedDB.
- */
-export interface SessionLegacyStore {
-	listSessionKeys(): Promise<string[]>
-	getSession(id: string): Promise<unknown>
-	unsetSession(id: string): Promise<void>
-	getMeta(): Promise<{
-		meta: ChatMetaRecord | null
-		index: ChatSessionIndexItem[]
-	}>
-}
-
-interface LegacyMigrationResult {
-	meta: ChatMetaRecord | null
-	index: ChatSessionIndexItem[]
-	migrated: boolean
-}
 
 export class SessionUnavailableError extends Error {
 	constructor(
@@ -66,6 +49,13 @@ export class SessionUnavailableError extends Error {
 export class SessionStore {
 	private persistQueues = new Map<string, Promise<void>>()
 	private metaProtectedByFutureVersion = false
+	private legacyMigrationCompleted = false
+	private preservedFutureMeta = new Map<
+		string,
+		ChatMetaSessionInfo | undefined
+	>()
+	private preservedFutureOrder: string[] = []
+	private preservedFutureActiveId?: string
 
 	constructor(
 		private state: ChatState,
@@ -76,6 +66,7 @@ export class SessionStore {
 			sessionId: string,
 			session: ChatSession,
 		) => void = () => {},
+		private legacyCheckpoint?: Pick<LocalState<1>, 'read' | 'write'>,
 	) {}
 
 	private async readMetaFileSafe(): Promise<ChatMetaFile | null> {
@@ -95,14 +86,42 @@ export class SessionStore {
 		}
 	}
 
+	private async isLegacyMigrationComplete(): Promise<boolean> {
+		if (this.legacyMigrationCompleted) return true
+		if (!this.legacyCheckpoint) return false
+		try {
+			const marker = await this.legacyCheckpoint.read()
+			if (marker.value === 1) {
+				this.legacyMigrationCompleted = true
+				return true
+			}
+		} catch {
+			/* fall back to attempting migration/read */
+		}
+		return false
+	}
+
 	async loadSessionIndex() {
-		const legacyMigration = await this.ensureMigratedFromLegacy()
+		const legacyMigration = await importLegacyChatSessions(
+			this.legacy,
+			this.backend,
+			(stored) => this.rehydrateSession(stored),
+			this.legacyCheckpoint,
+		)
+		if (legacyMigration === null) {
+			this.legacyMigrationCompleted = await this.isLegacyMigrationComplete()
+		} else if (legacyMigration.completed) {
+			this.legacyMigrationCompleted = true
+		}
 		const diskIds = new Set(await this.backend.listSessionIds())
 		const meta = await this.readMetaFileSafe()
 		const cachedIndex = legacyMigration?.migrated
 			? null
 			: buildSessionIndexFromMeta(meta, diskIds)
 		if (cachedIndex) {
+			this.preservedFutureMeta.clear()
+			this.preservedFutureOrder = []
+			this.preservedFutureActiveId = undefined
 			this.state.sessionIndex = cachedIndex
 			this.state.activeSessionId =
 				meta?.activeSessionId && diskIds.has(meta.activeSessionId)
@@ -130,60 +149,6 @@ export class SessionStore {
 		return this.loadSessionById(fallbackSessionId)
 	}
 
-	/** Incrementally migrates IndexedDB sessions missing from vault storage. */
-	private async ensureMigratedFromLegacy(): Promise<LegacyMigrationResult | null> {
-		let keys: string[]
-		try {
-			keys = await this.legacy.listSessionKeys()
-		} catch {
-			return null
-		}
-		if (keys.length === 0) {
-			return null
-		}
-		let meta = {
-			meta: null as ChatMetaRecord | null,
-			index: [] as ChatSessionIndexItem[],
-		}
-		try {
-			meta = await this.legacy.getMeta()
-		} catch {
-			/* keep defaults */
-		}
-		const diskIds = new Set(await this.backend.listSessionIds())
-		let migrated = false
-		for (const key of keys) {
-			if (diskIds.has(key)) {
-				continue
-			}
-			let stored: unknown
-			try {
-				stored = await this.legacy.getSession(key)
-			} catch {
-				stored = undefined
-			}
-			if (!stored || typeof stored !== 'object') {
-				continue
-			}
-			try {
-				const decoded = decodeChatSessionFromStorage(
-					stored as PersistedChatSession,
-				)
-				const { session } = this.rehydrateSession(decoded)
-				const snapshot = await encodeChatSessionForStorage(session)
-				const item = meta.index.find((entry) => entry.id === key)
-				await this.backend.writeSessionFile(key, {
-					session: snapshot,
-					title: item?.title,
-				})
-				migrated = true
-			} catch (error) {
-				logger.warn(`Failed to migrate chat session ${key}, skipping it`, error)
-			}
-		}
-		return { ...meta, migrated }
-	}
-
 	private async reconcileSessionIndex(
 		legacyMigration: LegacyMigrationResult | null,
 		known?: {
@@ -195,6 +160,7 @@ export class SessionStore {
 			known?.diskIds ?? new Set(await this.backend.listSessionIds())
 		const meta = known ? known.meta : await this.readMetaFileSafe()
 		const validItems = new Map<string, ChatSessionIndexItem>()
+		const futureMeta = new Map<string, ChatMetaSessionInfo | undefined>()
 		for (const id of diskIds) {
 			try {
 				const payload = await this.backend.readSessionFile(id)
@@ -208,8 +174,11 @@ export class SessionStore {
 					updatedAt: cached?.updatedAt ?? numberOrZero(session.updatedAt),
 					appId: session.appId,
 				})
-			} catch {
-				/* skip corrupt session files */
+			} catch (error) {
+				if (error instanceof UnsupportedChatSchemaVersionError) {
+					futureMeta.set(id, meta?.sessions?.[id])
+				}
+				/* skip unreadable/future session files from active index */
 			}
 		}
 
@@ -223,7 +192,13 @@ export class SessionStore {
 				: [meta.orderedSessionIds, legacyOrder]
 		const items: ChatSessionIndexItem[] = []
 		const indexedIds = new Set<string>()
+		const orderedAllIds: string[] = []
+		const seenOrderIds = new Set<string>()
 		for (const id of [...preferredOrders.flat(), ...diskIds]) {
+			if (!seenOrderIds.has(id) && (validItems.has(id) || futureMeta.has(id))) {
+				seenOrderIds.add(id)
+				orderedAllIds.push(id)
+			}
 			const item = validItems.get(id)
 			if (!item || indexedIds.has(id)) {
 				continue
@@ -232,6 +207,12 @@ export class SessionStore {
 			indexedIds.add(id)
 		}
 
+		this.preservedFutureMeta = futureMeta
+		this.preservedFutureOrder = orderedAllIds
+		this.preservedFutureActiveId =
+			meta?.activeSessionId && futureMeta.has(meta.activeSessionId)
+				? meta.activeSessionId
+				: undefined
 		this.state.sessionIndex = items
 		const preferredActive =
 			legacyMigration?.migrated || !meta
@@ -248,13 +229,15 @@ export class SessionStore {
 			return await this.loadSessionByIdUnchecked(sessionId)
 		} catch (error) {
 			if (!(error instanceof SessionUnavailableError)) throw error
-			try {
-				await this.reconcileSessionIndex(null)
-			} catch (reconcileError) {
-				logger.warn(
-					`Failed to reconcile unavailable chat session ${sessionId}`,
-					reconcileError,
-				)
+			if (!(error.cause instanceof UnsupportedChatSchemaVersionError)) {
+				try {
+					await this.reconcileSessionIndex(null)
+				} catch (reconcileError) {
+					logger.warn(
+						`Failed to reconcile unavailable chat session ${sessionId}`,
+						reconcileError,
+					)
+				}
 			}
 			throw error
 		}
@@ -270,16 +253,21 @@ export class SessionStore {
 		try {
 			payload = await this.backend.readSessionFile(sessionId)
 		} catch (error) {
-			if (
-				error instanceof SessionFileCorruptError ||
-				error instanceof UnsupportedChatSchemaVersionError
-			) {
+			if (error instanceof UnsupportedChatSchemaVersionError) {
+				new Notice(
+					i18n.t('chatbox.errors.unsupportedSessionSchemaVersion', {
+						path: getChatSessionPath(sessionId),
+					}),
+					10000,
+				)
+				throw new SessionUnavailableError(sessionId, {
+					cause: error,
+				})
+			}
+			if (error instanceof SessionFileCorruptError) {
 				new Notice(
 					i18n.t('chatbox.errors.corruptSessionFile', {
-						path:
-							error instanceof SessionFileCorruptError
-								? error.filePath
-								: getChatSessionPath(sessionId),
+						path: error.filePath,
 					}),
 					10000,
 				)
@@ -305,15 +293,10 @@ export class SessionStore {
 				throw new SessionUnavailableError(sessionId, { cause: error })
 			}
 			embeddedTitle = payload.title
-		} else {
-			try {
-				const legacy = await this.legacy.getSession(sessionId)
-				if (legacy && typeof legacy === 'object') {
-					stored = decodeChatSessionFromStorage(legacy as PersistedChatSession)
-				}
-			} catch {
-				/* missing/unavailable legacy record */
-			}
+		} else if (!(await this.isLegacyMigrationComplete())) {
+			stored = await readLegacyChatSession(this.legacy, sessionId).catch(
+				() => undefined,
+			)
 		}
 		if (!stored) {
 			throw new SessionUnavailableError(sessionId)
@@ -326,9 +309,14 @@ export class SessionStore {
 			rehydrated = this.rehydrateSession(stored)
 		} catch (error) {
 			new Notice(
-				i18n.t('chatbox.errors.corruptSessionFile', {
-					path: getChatSessionPath(sessionId),
-				}),
+				i18n.t(
+					error instanceof UnsupportedChatSchemaVersionError
+						? 'chatbox.errors.unsupportedSessionSchemaVersion'
+						: 'chatbox.errors.corruptSessionFile',
+					{
+						path: getChatSessionPath(sessionId),
+					},
+				),
 				10000,
 			)
 			throw new SessionUnavailableError(sessionId, { cause: error })
@@ -396,7 +384,9 @@ export class SessionStore {
 			return
 		}
 		const sessions: ChatMetaFile['sessions'] = {}
+		const currentIds = new Set<string>()
 		for (const item of this.state.sessionIndex) {
+			currentIds.add(item.id)
 			sessions[item.id] = {
 				title: item.title,
 				createdAt: item.createdAt,
@@ -404,9 +394,40 @@ export class SessionStore {
 				appId: item.appId,
 			}
 		}
+		const preservedIds = new Set<string>()
+		for (const [id, info] of this.preservedFutureMeta) {
+			if (this.state.deletedSessionIds.has(id) || currentIds.has(id)) continue
+			preservedIds.add(id)
+			if (info) sessions[id] = info
+		}
+		const orderedSessionIds: string[] = []
+		const seenOrder = new Set<string>()
+		for (const item of this.state.sessionIndex) {
+			if (!seenOrder.has(item.id)) {
+				seenOrder.add(item.id)
+				orderedSessionIds.push(item.id)
+			}
+		}
+		for (const id of this.preservedFutureOrder) {
+			if (preservedIds.has(id) && !seenOrder.has(id)) {
+				seenOrder.add(id)
+				orderedSessionIds.push(id)
+			}
+		}
+		for (const id of preservedIds) {
+			if (!seenOrder.has(id)) {
+				seenOrder.add(id)
+				orderedSessionIds.push(id)
+			}
+		}
 		const meta: ChatMetaFile = {
-			activeSessionId: this.state.activeSessionId,
-			orderedSessionIds: this.state.sessionIndex.map((item) => item.id),
+			activeSessionId:
+				this.state.activeSessionId ??
+				(this.preservedFutureActiveId &&
+				preservedIds.has(this.preservedFutureActiveId)
+					? this.preservedFutureActiveId
+					: undefined),
+			orderedSessionIds,
 			sessions,
 		}
 		try {
@@ -445,9 +466,7 @@ export class SessionStore {
 	}
 
 	rehydrateSession(session: ChatSession | LegacyChatSession) {
-		const migrated = migrateChatSession(
-			'schemaVersion' in session ? session : normalizeLegacySession(session),
-		)
+		const migrated = migrateChatSession(session)
 		const { session: rehydrated, changed: opsRewritten } =
 			this.normalizeSession(migrated.session)
 		const selectionChanged = this.selection.sanitizeSessionSelection(rehydrated)

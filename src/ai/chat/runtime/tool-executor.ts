@@ -210,7 +210,10 @@ export class ToolExecutor {
 		return {
 			app,
 			fileSystemManager: this.fileSystemManager.withDefaults({
-				appLifecycle: this.workspaces?.service,
+				appLifecycle:
+					definition.id === MASTER_AGENT_ID
+						? this.workspaces?.service
+						: undefined,
 				appWorkspaceBinding,
 				openApp: async (appId) => {
 					check()

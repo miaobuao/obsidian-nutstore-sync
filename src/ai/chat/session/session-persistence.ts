@@ -48,7 +48,6 @@ type LegacyViewConstructor = new (buffer: ArrayBuffer) => ArrayBufferView
 
 const LEGACY_VIEW_CONSTRUCTORS: Record<string, LegacyViewConstructor> = {
 	Int8Array,
-	Uint8Array,
 	Uint8ClampedArray,
 	Int16Array,
 	Uint16Array,
@@ -87,6 +86,14 @@ export type PersistedChatSession = PersistedValue<
  * Blob reads into O(k).
  */
 const encodedBlobCache = new WeakMap<Blob, string>()
+
+/**
+ * Legacy V2/IndexedDB sessions may restore non-`Uint8Array` `ArrayBufferView`
+ * values (`DataView`, `Uint16Array`, etc.). Track decoded legacy views so
+ * migration and re-saving preserve their bytes as canonical `Uint8Array`
+ * records while newly constructed unsupported views continue to be rejected.
+ */
+const decodedLegacyBinaryViews = new WeakSet<ArrayBufferView>()
 
 function base64UrlToArrayBuffer(value: string): ArrayBuffer {
 	const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
@@ -194,6 +201,11 @@ function encodeBlobs(value: unknown, blobs: BlobEncoding[]): unknown {
 		return createBinaryRecord(value)
 	}
 	if (ArrayBuffer.isView(value)) {
+		if (decodedLegacyBinaryViews.has(value)) {
+			return createBinaryRecord(
+				new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+			)
+		}
 		throw new TypeError(
 			'Only ArrayBuffer and Uint8Array are supported in chat session persistence',
 		)
@@ -226,6 +238,9 @@ function decodeBinaryRecord(
 	const buffer = base64UrlToArrayBuffer(value.data)
 	if (value.kind === 'arraybuffer') {
 		return buffer
+	}
+	if (value.kind === 'Uint8Array') {
+		return new Uint8Array(buffer)
 	}
 	if (value.kind === 'dataview') {
 		return new DataView(buffer)
@@ -263,7 +278,11 @@ function decodeBlobs(value: unknown): unknown {
 		return new Blob([value.data], { type: value.type })
 	}
 	if (isPersistedBinaryRecord(value)) {
-		return decodeBinaryRecord(value)
+		const view = decodeBinaryRecord(value)
+		if (ArrayBuffer.isView(view) && !(view instanceof Uint8Array)) {
+			decodedLegacyBinaryViews.add(view)
+		}
+		return view
 	}
 	if (isPersistedUrlRecord(value)) {
 		return new URL(value.href)
@@ -281,6 +300,9 @@ function decodeBlobs(value: unknown): unknown {
 		value instanceof ArrayBuffer ||
 		ArrayBuffer.isView(value)
 	) {
+		if (ArrayBuffer.isView(value) && !(value instanceof Uint8Array)) {
+			decodedLegacyBinaryViews.add(value)
+		}
 		return value
 	}
 

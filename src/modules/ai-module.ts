@@ -65,13 +65,18 @@ export class AiModule {
 		this.workspaces = new AppWorkspaces(
 			this.plugin.app,
 			scope,
-			createAppAIHost(() => this.plugin.settings.ai, scope),
+			createAppAIHost(
+				() => ({
+					providers: this.plugin.settings.ai.providers,
+					defaultModel: this.plugin.settings.ai.defaultModel,
+				}),
+				scope,
+			),
 		)
 		this.apps = this.workspaces.store
 		this.chat = new ChatService(this.plugin, scope)
 		this.observeProviderReadiness(scope)
 		new AppRibbonManager(this.plugin, scope, this.apps)
-		this.models.initializeFromLocalSettings()
 		const icon = createScopedRibbonIcon(
 			this.plugin,
 			CHATBOX_AI_ICON_ID,

@@ -7,7 +7,7 @@ import type { Selection } from '~/ai/chat/runtime/selection'
 import type { ChatSession } from '~/ai/chat/domain'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import { SessionsFileBackend } from './session-files'
-import { UnsupportedChatSchemaVersionError } from './session-migration'
+import { UnsupportedChatSchemaVersionError } from './session-schema'
 import { encodeChatSessionForStorage } from './session-persistence'
 import { SessionStore, SessionUnavailableError } from './session-store'
 
@@ -228,5 +228,76 @@ describe('session loading failures', () => {
 		expect(state.sessionIndex.map((item) => item.id)).toEqual([validId])
 		await store.persistMetaAndIndex()
 		expect(await app.vault.adapter.read(metaPath)).toBe(futureMetaPayload)
+	})
+
+	it('preserves future-schema session metadata and order alongside current sessions during reconciliation', async () => {
+		const mem = new MemoryVault({ name: 'FutureSessionReconcileVault' })
+		const app = mem.app as unknown as App
+		const backend = new SessionsFileBackend(app)
+		const currentId = 'current-当前-🌿'
+		const futureId = 'future-未来-📘'
+
+		const currentSession: ChatSession = {
+			schemaVersion: 2,
+			id: currentId,
+			createdAt: 10,
+			updatedAt: 20,
+			subagents: { master: createEmptyMasterAgent(10) },
+		}
+		await backend.writeSessionFile(currentId, {
+			session: await encodeChatSessionForStorage(currentSession),
+			title: '当前对话 🌱',
+		})
+		await app.vault.adapter.write(
+			`.agents/nutstore-sync/sessions/${futureId}.json`,
+			JSON.stringify({
+				schemaVersion: 99,
+				session: { schemaVersion: 99, id: futureId },
+				title: '未来版本对话 📘',
+			}),
+		)
+		const metaPath = '.agents/nutstore-sync/chat-meta.json'
+		await app.vault.adapter.write(
+			metaPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				activeSessionId: futureId,
+				orderedSessionIds: [futureId, currentId],
+				sessions: {
+					[futureId]: {
+						id: futureId,
+						title: '未来版本对话 📘',
+						createdAt: 30,
+						updatedAt: 40,
+					},
+				},
+			}),
+		)
+
+		const state = new ChatState()
+		const store = new SessionStore(
+			state,
+			{ sanitizeSessionSelection: () => false } as unknown as Selection,
+			backend,
+			{
+				listSessionKeys: async () => [],
+				getSession: async () => undefined,
+				unsetSession: async () => {},
+				getMeta: async () => ({ meta: null, index: [] }),
+			},
+		)
+
+		await store.loadSessionIndex()
+		expect(state.sessionIndex.map((item) => item.id)).toEqual([currentId])
+		await store.persistMetaAndIndex()
+
+		const writtenMeta = JSON.parse(await app.vault.adapter.read(metaPath)) as {
+			activeSessionId?: string
+			orderedSessionIds: string[]
+			sessions: Record<string, { title?: string }>
+		}
+		expect(writtenMeta.orderedSessionIds).toEqual([currentId, futureId])
+		expect(writtenMeta.activeSessionId).toBe(currentId)
+		expect(writtenMeta.sessions[futureId]?.title).toBe('未来版本对话 📘')
 	})
 })

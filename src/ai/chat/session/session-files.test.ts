@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryVault } from '@test/harness/memory-vault'
 import { exportSessionToMarkdownFile } from '~/ai/chat/messages/export-session'
 import { SessionsFileBackend } from '~/ai/chat/session/session-files'
-import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-migration'
+import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
 import {
 	decodeChatSessionFromStorage,
 	type PersistedChatSession,

@@ -12,6 +12,7 @@ import {
 	isVaultFile,
 	isVaultFolder,
 	normalizeReversibleToolOpRecord,
+	normalizeLegacyVirtualPath,
 } from '~/ai/chat/messages/reversible-op-utils'
 import { decodeReversibleFileSnapshot } from '~/ai/chat/messages/reversible-content'
 import { copyUserContextItems } from '~/ai/chat/context/user-context'
@@ -38,7 +39,6 @@ import type {
 	SettingsUpdater,
 } from '~/ai/tools/tool-context'
 import { posix as pathPosix } from 'path-browserify'
-import { normalizeLegacyVirtualPath } from '~/ai/tools/bash/mount-points'
 import type { RegenerationTransaction } from '~/ai/chat/runtime/regeneration'
 
 export async function restoreVirtualReversibleOperations(

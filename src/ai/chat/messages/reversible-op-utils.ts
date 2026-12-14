@@ -1,5 +1,6 @@
+import { posix as pathPosix } from 'path-browserify'
+import { BASH_TMP_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
 import type { ReversibleToolOp } from '~/ai/chat/types'
-import { LEGACY_VAULT_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
 import { hasCompressedFileContent } from '~/ai/chat/messages/reversible-content'
 import { normalizeVaultPath } from '~/utils/normalize-vault-path'
 
@@ -72,18 +73,42 @@ export function getParentVaultPaths(path: string) {
 	return parents
 }
 
+/** Virtual aliases kept only for interpreting sessions from older versions. */
+const LEGACY_VAULT_MOUNT_POINT = '/vault'
+const LEGACY_BASH_TMP_MOUNT_POINT = '/tmp'
+
+export function normalizeLegacyVirtualPath(inputPath: string) {
+	const normalized = pathPosix.normalize(inputPath)
+	const legacyRelative = legacyVaultRelativePath(normalized)
+	if (legacyRelative !== undefined)
+		return legacyRelative ? `/${legacyRelative}` : '/'
+	if (
+		normalized === LEGACY_BASH_TMP_MOUNT_POINT ||
+		normalized.startsWith(`${LEGACY_BASH_TMP_MOUNT_POINT}/`)
+	) {
+		const relative = normalized.slice(LEGACY_BASH_TMP_MOUNT_POINT.length)
+		return `${BASH_TMP_MOUNT_POINT}${relative}`
+	}
+	return normalized
+}
+
+function legacyVaultRelativePath(path: string): string | undefined {
+	if (
+		path === LEGACY_VAULT_MOUNT_POINT ||
+		path.startsWith(`${LEGACY_VAULT_MOUNT_POINT}/`)
+	) {
+		return path.slice(LEGACY_VAULT_MOUNT_POINT.length + 1)
+	}
+}
+
 export function normalizeReversibleVaultPath(path: string) {
 	const trimmed = path.trim()
 	if (!trimmed) {
 		return ''
 	}
-	if (
-		trimmed === LEGACY_VAULT_MOUNT_POINT ||
-		trimmed.startsWith(`${LEGACY_VAULT_MOUNT_POINT}/`)
-	) {
-		const normalized = normalizeVaultPath(
-			trimmed.slice(LEGACY_VAULT_MOUNT_POINT.length + 1),
-		)
+	const legacyRelative = legacyVaultRelativePath(trimmed)
+	if (legacyRelative !== undefined) {
+		const normalized = normalizeVaultPath(legacyRelative)
 		return normalized === '.' ? '' : normalized
 	}
 	if (trimmed.startsWith('/')) {

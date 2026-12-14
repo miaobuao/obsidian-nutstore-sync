@@ -5,7 +5,7 @@ import {
 	createEmptyMasterAgent,
 	selectContextTimeline,
 } from '~/ai/chat/messages/ui-message'
-import { migrateChatSession } from './session-migration'
+import { migrateChatSession } from '~/migrations/chat/session'
 import {
 	decodeChatSessionFromStorage,
 	encodeChatSessionForStorage,

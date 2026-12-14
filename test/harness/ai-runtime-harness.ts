@@ -23,7 +23,7 @@ import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 import type { ToolCallRepeatState } from '~/ai/core/tool-call-repeat'
 import type { AIModelConfig, AIProviderConfig } from '~/ai/core/types'
 import type { AgentAddress } from '~/ai/tools/agent-communication'
-import { DEFAULT_SETTINGS, type NutstoreSettings } from '~/settings'
+import type { AiModelSettings } from '~/settings'
 import { createDeferred, type Deferred } from './async-scheduler'
 import { MemoryVault } from './memory-vault'
 
@@ -102,17 +102,9 @@ export function createAIRuntimeHarness(options: AIRuntimeHarnessOptions = {}) {
 	}
 	const enableExplorer = options.enableExplorer ?? true
 
-	const aiSettings: NutstoreSettings['ai'] = {
-		...DEFAULT_SETTINGS.ai,
+	const aiSettings: AiModelSettings = {
 		providers,
 		defaultModel: sessionModel,
-		subagents: {
-			...DEFAULT_SETTINGS.ai.subagents,
-			explorer: {
-				...DEFAULT_SETTINGS.ai.subagents?.explorer,
-				enabled: enableExplorer,
-			},
-		},
 	}
 
 	const master = createEmptyMasterAgent(1)

@@ -1,3 +1,4 @@
+import type { UserModelMessage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
 import type { ChatSession, LegacyChatSession } from '~/ai/chat/domain'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
@@ -5,7 +6,7 @@ import { normalizeRehydratedExecution } from '~/ai/chat/session/rehydration-exec
 import {
 	migrateChatSession,
 	normalizeLegacySession,
-} from '~/ai/chat/session/session-migration'
+} from '~/migrations/chat/session'
 import {
 	decodeChatSessionFromStorage,
 	encodeChatSessionForStorage,
@@ -566,6 +567,45 @@ describe('chat session persistence', () => {
 			messages: [],
 		})
 	})
+
+	it.each(['image', 'file'] as const)(
+		'migrates a legacy session with a %s part and preserves multilingual text',
+		(type) => {
+			const data = 'data:image/png;base64,AA=='
+			const text = '图像说明 🧩'
+			const message: UserModelMessage = {
+				role: 'user',
+				content: [
+					{ type: 'text', text },
+					type === 'image'
+						? { type, image: data, mediaType: 'image/png' }
+						: { type, data, mediaType: 'image/png' },
+				],
+			}
+			const legacy: LegacyChatSession = {
+				id: '会话 🌿',
+				createdAt: 1,
+				updatedAt: 1,
+				activeFragmentId: '片段 📘',
+				fragments: [
+					{
+						id: '片段 📘',
+						createdAt: 1,
+						updatedAt: 1,
+						messages: [{ id: '消息 🧩', createdAt: 1, message }],
+					},
+				],
+			}
+			const { session } = migrateChatSession(legacy)
+			expect(session.subagents.master.timeline[0].parts).toEqual([
+				{ type: 'text', text },
+				{
+					type: 'data-model-file',
+					data: { file: { type: 'file', data, mediaType: 'image/png' } },
+				},
+			])
+		},
+	)
 
 	it('attaches V1 tool-record metadata once when a message has multiple results', () => {
 		const legacy: LegacyChatSession = {

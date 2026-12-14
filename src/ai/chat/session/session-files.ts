@@ -3,7 +3,7 @@ import {
 	UnsupportedChatSchemaVersionError,
 	getUnsupportedChatMetaSchemaVersion,
 	getUnsupportedChatSessionSchemaVersion,
-} from '~/ai/chat/session/session-migration'
+} from '~/ai/chat/session/session-schema'
 import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
 import {
 	readLocalText,

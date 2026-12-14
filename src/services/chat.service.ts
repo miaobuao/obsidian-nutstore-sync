@@ -60,12 +60,8 @@ import { Selection } from '~/ai/chat/runtime/selection'
 import { SessionProcessor } from '~/ai/chat/runtime/session-processor'
 import { TaskManager } from '~/ai/chat/runtime/task-manager'
 import { ToolExecutor } from '~/ai/chat/runtime/tool-executor'
-import { CHAT_INDEX_KEY, CHAT_META_KEY } from '~/ai/chat/prompts'
 import { SessionsFileBackend } from '~/ai/chat/session/session-files'
-import {
-	SessionStore,
-	type SessionLegacyStore,
-} from '~/ai/chat/session/session-store'
+import { SessionStore } from '~/ai/chat/session/session-store'
 import type { ChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
 import { resolveProviderSetupState } from '~/ai/chat/ui/provider-setup'
 import type {
@@ -86,7 +82,10 @@ import { createAbortError, isAbortError } from '~/utils/abort'
 import SessionExportModal from '~/components/SessionExportModal'
 import { openProviderSetupModelEditor } from '~/components/ModelEditorModal'
 import i18n from '~/i18n'
-import { chatMetaKV, chatSessionKV, type ChatMetaRecord } from '~/storage'
+import type { AiModelSettings } from '~/settings'
+import { join } from 'path-browserify'
+import { createLegacySessionStore } from '~/ai/chat/session/legacy-session-store'
+import { getLocalStateDir, LocalState } from '~/storage/local-state'
 import { createUniqueWordId } from '~/utils/create-id'
 import logger from '~/utils/logger'
 import type NutstorePlugin from '..'
@@ -169,7 +168,16 @@ export default class ChatService extends BaseService {
 			() => this.notify(),
 			(session) => this.store.persistSession(session),
 		)
-		const legacyStore = this.createLegacySessionStore()
+		const legacyStore = createLegacySessionStore()
+		const legacyCheckpoint = new LocalState(
+			app.vault,
+			join(
+				getLocalStateDir(app.vault.configDir),
+				'legacy-chat-sessions',
+				'v1.json',
+			),
+			(value): value is 1 => value === 1,
+		)
 		this.store = new SessionStore(
 			this.state,
 			this.selection,
@@ -179,6 +187,7 @@ export default class ChatService extends BaseService {
 				this.runtimeStates.resetExecution(sessionId)
 				this.taskManager?.cleanupSessionAgentTracking(session)
 			},
+			legacyCheckpoint,
 		)
 		const memory = plugin.ai.memory.repository
 		const contextSources = { skills: this.skillRepository, memory }
@@ -650,13 +659,16 @@ export default class ChatService extends BaseService {
 	 * Selection must resolve against the same provider set the chatbox shows.
 	 * Unauthorized managed providers stay in settings but are not configured.
 	 */
-	private getUsableAiSettings() {
+	private getUsableAiSettings(): AiModelSettings {
 		const providers = Object.fromEntries(
 			this.plugin.ai.gateway
 				.listConfiguredProviders()
 				.map((provider) => [provider.id, provider]),
 		)
-		return { ...this.plugin.settings.ai, providers }
+		return {
+			providers,
+			defaultModel: this.plugin.settings.ai.defaultModel,
+		}
 	}
 
 	private buildProviderSetupDraft(
@@ -951,41 +963,6 @@ export default class ChatService extends BaseService {
 
 	getChatModalMountTarget() {
 		return this.toolExecutor.getChatModalMountTarget()
-	}
-
-	private createLegacySessionStore(): SessionLegacyStore {
-		return {
-			listSessionKeys: async () => {
-				try {
-					return await chatSessionKV.keys()
-				} catch {
-					return []
-				}
-			},
-			getSession: async (id) => {
-				try {
-					return await chatSessionKV.get(id)
-				} catch {
-					return undefined
-				}
-			},
-			unsetSession: (id) => chatSessionKV.unset(id),
-			getMeta: async () => {
-				try {
-					const [metaRaw, indexRaw] = await Promise.all([
-						chatMetaKV.get(CHAT_META_KEY),
-						chatMetaKV.get(CHAT_INDEX_KEY),
-					])
-					const meta = isChatMetaRecord(metaRaw) ? metaRaw : null
-					const index = Array.isArray(indexRaw)
-						? indexRaw.filter(isChatSessionIndexItem)
-						: []
-					return { meta, index }
-				} catch {
-					return { meta: null, index: [] }
-				}
-			},
-		}
 	}
 
 	selectProvider(providerId: string) {
@@ -1345,23 +1322,4 @@ export default class ChatService extends BaseService {
 			subagents: { master: createEmptyMasterAgent(now) },
 		}
 	}
-}
-
-function isChatMetaRecord(value: unknown): value is ChatMetaRecord {
-	return (
-		!!value &&
-		typeof value === 'object' &&
-		Array.isArray((value as ChatMetaRecord).orderedSessionIds)
-	)
-}
-
-function isChatSessionIndexItem(value: unknown): value is ChatSessionIndexItem {
-	return (
-		!!value &&
-		typeof value === 'object' &&
-		typeof (value as ChatSessionIndexItem).id === 'string' &&
-		typeof (value as ChatSessionIndexItem).title === 'string' &&
-		typeof (value as ChatSessionIndexItem).createdAt === 'number' &&
-		typeof (value as ChatSessionIndexItem).updatedAt === 'number'
-	)
 }

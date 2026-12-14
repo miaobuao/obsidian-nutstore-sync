@@ -1,3 +1,4 @@
+import { migrateChatboxInputHeight } from '~/migrations/chat/input-height'
 import { sample } from 'es-toolkit'
 import { Notice } from 'obsidian'
 import {
@@ -47,8 +48,6 @@ import {
 } from './timeline-window'
 
 const INPUT_HEIGHT_STORAGE_KEY = 'nutstore-sync.chatbox.input-height'
-const LEGACY_INPUT_HEIGHT_STORAGE_KEY =
-	'nutstore-sync.chatbox.desktop-input-height'
 const RESIZER_HITBOX_HEIGHT = 10
 const COMPACT_LAYOUT_MAX_WIDTH = 768
 const SM_MAX_WIDTH = 640
@@ -339,18 +338,12 @@ function Chatbox(props: ChatboxProps) {
 		t('chatbox.ui.states.noModel')
 	function readStoredInputPaneHeight() {
 		try {
-			const raw = getViewWindow().localStorage.getItem(INPUT_HEIGHT_STORAGE_KEY)
-			if (raw) {
-				const value = Number(raw)
-				return Number.isFinite(value) ? value : undefined
-			}
-			const legacyRaw = getViewWindow().localStorage.getItem(
-				LEGACY_INPUT_HEIGHT_STORAGE_KEY,
-			)
-			if (!legacyRaw) {
-				return undefined
-			}
-			const value = Number(legacyRaw)
+			const storage = getViewWindow().localStorage
+			const raw =
+				storage.getItem(INPUT_HEIGHT_STORAGE_KEY) ||
+				migrateChatboxInputHeight(storage, INPUT_HEIGHT_STORAGE_KEY)
+			if (!raw) return undefined
+			const value = Number(raw)
 			return Number.isFinite(value) ? value : undefined
 		} catch {
 			return undefined
