@@ -638,11 +638,19 @@ export async function hotTogglesFeatureModules(app: App) {
 				)
 			}
 			const local = JSON.parse(
-				await app.vault.adapter.read(`${plugin.manifest.dir}/data.local.json`),
+				await app.vault.adapter.read(
+					`${app.vault.configDir}/plugins/${PLUGIN_ID}/.local/settings.json`,
+				),
 			) as { modules: Record<'sync' | 'ai', ModuleState> }
 			assert(
 				local.modules.sync === state(sync) && local.modules.ai === state(ai),
 				'Module states were not persisted device-locally',
+			)
+			assert(
+				!(await app.vault.adapter.exists(
+					`${plugin.manifest.dir}/data.local.json`,
+				)),
+				'Legacy device settings were written again',
 			)
 			const synced = ((await plugin.loadData()) ?? {}) as Record<
 				string,

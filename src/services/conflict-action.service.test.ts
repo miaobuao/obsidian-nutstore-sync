@@ -12,6 +12,9 @@ function createFixture() {
 		getActiveViewOfType(ctor: unknown) {
 			return ctor === MarkdownView ? this.activeView : null
 		},
+		onLayoutReady(cb: () => void) {
+			cb()
+		},
 	})
 
 	const files = new Map<string, { file: TFile; content: string }>()
@@ -119,27 +122,33 @@ describe('ConflictActionService', () => {
 	})
 
 	it('shows action for a conflict copy file and for an original file with a sibling copy', async () => {
-		const f = createFixture()
-		const original = f.seed('folder/doc.md', 'clean text')
-		const copy = f.seed('folder/doc.conflict-abcd1234.md', 'copy text')
+		vi.useFakeTimers()
+		try {
+			const f = createFixture()
+			const original = f.seed('folder/doc.md', 'clean text')
+			const copy = f.seed('folder/doc.conflict-abcd1234.md', 'copy text')
 
-		const view = f.openMarkdownView(original)
-		await flushMicrotasks(6)
-		expect(viewActionButtons(view)).toHaveLength(1)
+			const view = f.openMarkdownView(original)
+			await flushMicrotasks(6)
+			expect(viewActionButtons(view)).toHaveLength(1)
 
-		view.file = copy
-		f.workspace.trigger('file-open', copy)
-		await flushMicrotasks(6)
-		expect(viewActionButtons(view)).toHaveLength(1)
+			view.file = copy
+			f.workspace.trigger('file-open', copy)
+			await flushMicrotasks(6)
+			expect(viewActionButtons(view)).toHaveLength(1)
 
-		// Removing the copy removes the action from the original note on vault delete.
-		f.files.delete(copy.path)
-		view.file = original
-		f.vault.trigger('delete', copy)
-		await flushMicrotasks(6)
-		expect(viewActionButtons(view)).toHaveLength(0)
+			// Removing the copy removes the action from the original note on vault delete.
+			f.files.delete(copy.path)
+			view.file = original
+			f.vault.trigger('delete', copy)
+			await vi.advanceTimersByTimeAsync(250)
+			await flushMicrotasks(6)
+			expect(viewActionButtons(view)).toHaveLength(0)
 
-		f.service.onunload()
+			f.service.onunload()
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	it('skips marker inspection for files larger than 2 MiB', async () => {

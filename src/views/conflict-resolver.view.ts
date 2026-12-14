@@ -2,6 +2,7 @@ import { debounce } from 'es-toolkit'
 import {
 	ItemView,
 	Notice,
+	Platform,
 	TFile,
 	TFolder,
 	type EventRef,
@@ -20,9 +21,11 @@ import {
 import { onEndSync } from '~/events/sync-end'
 import i18n from '~/i18n'
 import type NutstorePlugin from '~/index'
-import { getRecordContentHash } from '~/model/sync-record.model'
-import { blobStore } from '~/storage/blob'
-import { syncRecordKV } from '~/storage/kv'
+import {
+	getMaxHashBytes,
+	getRecordContentHash,
+} from '~/model/sync-record.model'
+import { SyncLocalState } from '~/storage/sync-state'
 import { SyncRecord } from '~/storage/sync-record'
 import {
 	isConflictCopyPath,
@@ -37,7 +40,6 @@ import {
 import { allowsConflictCopy } from '~/sync/core/path-classifier'
 import { getPathCollisionKey } from '~/sync/core/path-collisions'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
-import { getDBKey } from '~/utils/get-db-key'
 import logger from '~/utils/logger'
 import { countMergeConflictBlocks } from '~/utils/merge-conflict-markers'
 import { sha256Base64 } from '~/utils/sha256'
@@ -188,6 +190,7 @@ export default class ConflictResolverView extends ItemView {
 	private scanning = false
 	private busy = false
 	private mutating = false
+	private pendingRefreshAfterMutate = false
 	private scanGeneration = 0
 	private loadGeneration = 0
 	private openRequestSeq = 0
@@ -204,7 +207,11 @@ export default class ConflictResolverView extends ItemView {
 	private readonly markerCache = new Map<string, MarkerCacheEntry>()
 	private readonly refs: Array<() => void> = []
 	private readonly debouncedVaultRefresh = debounce(() => {
-		if (!this.isActive() || this.mutating) return
+		if (!this.isActive()) return
+		if (this.mutating) {
+			this.pendingRefreshAfterMutate = true
+			return
+		}
 		void this.refreshAndSelect(undefined, true)
 	}, VAULT_REFRESH_DEBOUNCE_MS)
 
@@ -274,7 +281,11 @@ export default class ConflictResolverView extends ItemView {
 		}
 		await super.setState(state, result)
 		if (this.isActive()) {
-			await this.refreshAndSelect(targetPath, true)
+			if (this.mutating) {
+				this.pendingRefreshAfterMutate = true
+			} else {
+				void this.refreshAndSelect(targetPath, true)
+			}
 		}
 	}
 
@@ -339,9 +350,12 @@ export default class ConflictResolverView extends ItemView {
 			}),
 		)
 		const syncEnd = onEndSync().subscribe(({ conflictCopyCount }) => {
-			if (conflictCopyCount && this.isActive() && !this.mutating) {
-				void this.refreshAndSelect()
+			if (!conflictCopyCount || !this.isActive()) return
+			if (this.mutating) {
+				this.pendingRefreshAfterMutate = true
+				return
 			}
+			void this.refreshAndSelect(undefined, true)
 		})
 		this.refs.push(() => syncEnd.unsubscribe())
 
@@ -570,22 +584,19 @@ export default class ConflictResolverView extends ItemView {
 	}
 
 	private async inspectFileForMarkers(file: TFile): Promise<boolean> {
-		if (file.stat.size > MAX_MARKER_INSPECT_BYTES) return false
+		const { mtime, size } = file.stat
+		if (size > MAX_MARKER_INSPECT_BYTES) return false
 		const cached = this.markerCache.get(file.path)
-		if (
-			cached &&
-			cached.mtime === file.stat.mtime &&
-			cached.size === file.stat.size
-		) {
+		if (cached && cached.mtime === mtime && cached.size === size) {
 			return cached.hasMarkers
 		}
 		const content = await this.plugin.app.vault.cachedRead(file)
 		const hasMarkers = countMergeConflictBlocks(content) > 0
-		this.markerCache.set(file.path, {
-			mtime: file.stat.mtime,
-			size: file.stat.size,
-			hasMarkers,
-		})
+		if (file.stat.mtime === mtime && file.stat.size === size) {
+			this.markerCache.set(file.path, { mtime, size, hasMarkers })
+		} else {
+			this.markerCache.delete(file.path)
+		}
 		return hasMarkers
 	}
 
@@ -594,6 +605,7 @@ export default class ConflictResolverView extends ItemView {
 		preserveReloadIfUnchanged = false,
 	): Promise<void> {
 		if (!this.isActive()) return
+		this.pendingRefreshAfterMutate = false
 
 		const generation = ++this.scanGeneration
 		const { copyRecords, copyOriginalPaths } = this.buildCopyGroups()
@@ -847,10 +859,8 @@ export default class ConflictResolverView extends ItemView {
 		originalDigest: string,
 	): Promise<{ key: string; text: string } | undefined> {
 		try {
-			const records = new SyncRecord(
-				getDBKey(this.app.vault.getName(), this.plugin.remoteBaseDir),
-				syncRecordKV,
-			)
+			const storage = await SyncLocalState.forPlugin(this.plugin)
+			const records = new SyncRecord(storage)
 			const record = await records.getRecord(copyPath)
 			const base = record?.conflictBase
 			if (
@@ -860,7 +870,7 @@ export default class ConflictResolverView extends ItemView {
 				getRecordContentHash(record) !== copyDigest
 			)
 				return
-			const blob = await blobStore.get(base.key)
+			const blob = await storage.getBase(base.key)
 			if (!blob) return
 			const bytes = await blob.arrayBuffer()
 			if ((await sha256Base64(bytes)) !== base.key) return
@@ -905,6 +915,16 @@ export default class ConflictResolverView extends ItemView {
 			const vault = this.plugin.app.vault
 			if (record.kind === 'markers') {
 				const file = record.file
+				if (file.stat.size > MAX_MARKER_INSPECT_BYTES) {
+					this.detail = {
+						kind: 'error',
+						id,
+						path: file.path,
+						message: i18n.t('conflictResolver.loadFailed'),
+					}
+					this.render()
+					return
+				}
 				const snapshot = await readSnapshot(vault, file)
 				const digest = await sha256Base64(snapshot.bytes)
 				if (!this.isCurrentLoad(id, generation)) return
@@ -958,6 +978,20 @@ export default class ConflictResolverView extends ItemView {
 
 			const copyFile = selectedCopy.file
 			const originalFile = record.originalFile
+			const maxHashBytes = getMaxHashBytes(Platform.isMobile)
+			if (
+				copyFile.stat.size > maxHashBytes ||
+				(originalFile && originalFile.stat.size > maxHashBytes)
+			) {
+				this.detail = {
+					kind: 'error',
+					id,
+					path: record.originalPath,
+					message: i18n.t('conflictResolver.loadFailed'),
+				}
+				this.render()
+				return
+			}
 			const [copySnapshot, originalSnapshot] = await Promise.all([
 				readSnapshot(vault, copyFile),
 				originalFile ? readSnapshot(vault, originalFile) : null,
@@ -1008,7 +1042,10 @@ export default class ConflictResolverView extends ItemView {
 						selectedCopyPath: copyFile.path,
 					}
 				} else {
-					const text = decodeStrictUtf8(copyBytes)
+					const text =
+						copyBytes.byteLength <= MAX_MARKER_INSPECT_BYTES
+							? decodeStrictUtf8(copyBytes)
+							: null
 					if (text !== null) {
 						this.detail = {
 							kind: 'orphan-text',
@@ -1077,8 +1114,14 @@ export default class ConflictResolverView extends ItemView {
 				return
 			}
 
-			const originalText = decodeStrictUtf8(originalBytes)
-			const copyText = decodeStrictUtf8(copyBytes)
+			const originalText =
+				originalBytes.byteLength <= MAX_MARKER_INSPECT_BYTES
+					? decodeStrictUtf8(originalBytes)
+					: null
+			const copyText =
+				copyBytes.byteLength <= MAX_MARKER_INSPECT_BYTES
+					? decodeStrictUtf8(copyBytes)
+					: null
 			if (originalText !== null && copyText !== null) {
 				const base = await this.readConflictBase(
 					copySnapshot.path,
@@ -1257,6 +1300,8 @@ export default class ConflictResolverView extends ItemView {
 	): Promise<void> {
 		const snapshot = this.loadedSnapshots
 		if (!snapshot || this.busy || !this.isActive()) return
+		this.scanGeneration += 1
+		this.scanning = false
 		this.busy = true
 		this.mutating = true
 		this.render()
@@ -1283,10 +1328,25 @@ export default class ConflictResolverView extends ItemView {
 					? error.message
 					: i18n.t('conflictResolver.loadFailed'),
 			)
+			if (
+				this.isActive() &&
+				this.loadedSnapshots === snapshot &&
+				!this.doLoadedSnapshotStatsMatch()
+			) {
+				this.markerCache.delete(snapshot.originalPath)
+				await this.refreshAndSelect(
+					snapshot.copy?.path ?? snapshot.originalPath,
+					true,
+				)
+			}
 		} finally {
 			this.busy = false
 			this.mutating = false
 			this.render()
+			if (this.pendingRefreshAfterMutate && this.isActive()) {
+				this.pendingRefreshAfterMutate = false
+				void this.refreshAndSelect(this.requestedTargetPath, true)
+			}
 		}
 	}
 

@@ -19,12 +19,24 @@ export default class ConflictActionService extends BaseService {
 	private refreshVersion = 0
 	private unloaded = false
 	private refs: Array<() => void> = []
-	private readonly debouncedRefreshOnModify = debounce(() => {
+	private readonly debouncedRefresh = debounce(() => {
 		void this.refresh()
 	}, MODIFY_DEBOUNCE_MS)
 
 	constructor(private readonly plugin: NutstorePlugin) {
 		super()
+	}
+
+	private affectsActiveView(filePath: string, oldPath?: string): boolean {
+		const activePath =
+			this.plugin.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path
+		if (!activePath) return false
+		const relates = (candidate: string | undefined) => {
+			if (!candidate) return false
+			if (candidate === activePath) return true
+			return parseConflictCopyPath(candidate)?.originalPath === activePath
+		}
+		return relates(filePath) || relates(oldPath)
 	}
 
 	override onload() {
@@ -64,36 +76,43 @@ export default class ConflictActionService extends BaseService {
 			}),
 		)
 
-		this.registerRef(
-			vault,
-			vault.on('create', () => {
-				void this.refresh()
-			}),
-		)
-		this.registerRef(
-			vault,
-			vault.on('delete', () => {
-				void this.refresh()
-			}),
-		)
-		this.registerRef(
-			vault,
-			vault.on('rename', () => {
-				void this.refresh()
-			}),
-		)
-		this.registerRef(
-			vault,
-			vault.on('modify', (file) => {
-				if (!(file instanceof TFile)) return
-				const view = workspace.getActiveViewOfType(MarkdownView)
-				if (view?.file?.path === file.path) {
-					this.debouncedRefreshOnModify()
-				}
-			}),
-		)
+		workspace.onLayoutReady(() => {
+			if (this.unloaded) return
+			this.registerRef(
+				vault,
+				vault.on('create', (file) => {
+					if (file instanceof TFile && this.affectsActiveView(file.path)) {
+						this.debouncedRefresh()
+					}
+				}),
+			)
+			this.registerRef(
+				vault,
+				vault.on('delete', (file) => {
+					if (this.affectsActiveView(file.path)) {
+						this.debouncedRefresh()
+					}
+				}),
+			)
+			this.registerRef(
+				vault,
+				vault.on('rename', (file, oldPath) => {
+					if (this.affectsActiveView(file.path, oldPath)) {
+						this.debouncedRefresh()
+					}
+				}),
+			)
+			this.registerRef(
+				vault,
+				vault.on('modify', (file) => {
+					if (file instanceof TFile && this.affectsActiveView(file.path)) {
+						this.debouncedRefresh()
+					}
+				}),
+			)
 
-		void this.refresh()
+			void this.refresh()
+		})
 	}
 
 	private registerRef(
@@ -202,7 +221,7 @@ export default class ConflictActionService extends BaseService {
 	}
 
 	override onunload() {
-		this.debouncedRefreshOnModify.cancel()
+		this.debouncedRefresh.cancel()
 		this.refs.splice(0).forEach((dispose) => dispose())
 		this.unloaded = true
 		this.refreshVersion += 1

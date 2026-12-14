@@ -4,6 +4,7 @@ import { Notice } from 'obsidian'
 import FailedTasksModal from '../components/FailedTasksModal'
 import ScanIssuesModal from '../components/ScanIssuesModal'
 import SyncProgressModal from '../components/SyncProgressModal'
+import type { SyncFilterRuleController } from '../components/sync-filter-ignore'
 import {
 	onEndSync,
 	onCancelSync,
@@ -253,13 +254,29 @@ export class ProgressService extends BaseService {
 		notice = new Notice(fragment, 10_000)
 	}
 
+	private createFilterController(): SyncFilterRuleController {
+		return {
+			getRules: () => this.plugin.settings.filterRules.rules,
+			ignoreTargets: async (targets) => {
+				const added =
+					await this.plugin.settingsService.addExcludedFilterPaths(targets)
+				this.progressModal?.refreshIgnoreButtons()
+				return added
+			},
+		}
+	}
+
 	/** One list at a time: a later run refreshes the open list instead of stacking. */
 	public showScanIssues(issues = this.run?.scanIssues ?? []) {
 		if (this.scanIssuesModal?.modalEl.isConnected) {
 			this.scanIssuesModal.update(issues)
 			return
 		}
-		this.scanIssuesModal = new ScanIssuesModal(this.plugin.app, issues)
+		this.scanIssuesModal = new ScanIssuesModal(
+			this.plugin.app,
+			issues,
+			this.createFilterController(),
+		)
 		this.scanIssuesModal.open()
 	}
 
@@ -268,6 +285,7 @@ export class ProgressService extends BaseService {
 		this.failedTasksModal = new FailedTasksModal(
 			this.plugin.app,
 			this.run?.completed.filter((record) => !record.success) ?? [],
+			this.createFilterController(),
 		)
 		this.failedTasksModal.open()
 	}
@@ -305,6 +323,10 @@ export class ProgressService extends BaseService {
 
 	public hasVisibleSyncModal(): boolean {
 		return this.progressModal !== null
+	}
+
+	public isShowingRetainedRun(): boolean {
+		return this.retainedModalRun !== null
 	}
 
 	public closeProgressModal() {

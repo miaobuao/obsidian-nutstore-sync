@@ -6,11 +6,12 @@ import { obsidianRuntime } from '@test/obsidian-runtime'
 import { Events, TFile, TFolder, WorkspaceLeaf } from 'obsidian'
 import i18n from '~/i18n'
 import type NutstorePlugin from '~/index'
-import { blobStore } from '~/storage/blob'
-import { blobKV, syncRecordKV } from '~/storage/kv'
+import { SyncLocalState } from '~/storage/sync-state'
+import { DEFAULT_SETTINGS } from '~/settings'
+import { MemoryVault } from '@test/harness/memory-vault'
 import { SyncRecord } from '~/storage/sync-record'
 import { buildConflictCopyPath } from '~/sync/core/conflict-copy'
-import { getDBKey } from '~/utils/get-db-key'
+import { emitEndSync } from '~/events/sync-end'
 import { sha256Base64, sha256Hex } from '~/utils/sha256'
 import ConflictResolverView, {
 	prepareConflictResolverOpen,
@@ -79,6 +80,7 @@ function createViewFixture() {
 	}
 
 	const vault = Object.assign(new Events(), {
+		adapter: new MemoryVault().adapter,
 		configDir: '.obsidian',
 		getName: () => TEST_VAULT,
 		getFiles: () => Array.from(files.values(), (entry) => entry.file),
@@ -144,6 +146,15 @@ function createViewFixture() {
 
 	const plugin = {
 		app,
+		settings: DEFAULT_SETTINGS,
+		getConnectionSnapshot: () => ({
+			account: DEFAULT_SETTINGS.account,
+			loginMode: DEFAULT_SETTINGS.loginMode,
+			nutstoreEnterpriseBaseUrl: DEFAULT_SETTINGS.nutstoreEnterpriseBaseUrl,
+			credential: '',
+			oauthResponseText: '',
+		}),
+		getRemoteAccountId: async () => '账号样本 🌱',
 		remoteBaseDir: TEST_REMOTE,
 		sync: {
 			lifecycle: {
@@ -167,6 +178,7 @@ function createViewFixture() {
 	})
 
 	return {
+		plugin,
 		view,
 		leaf,
 		vault,
@@ -394,7 +406,8 @@ describe('ConflictResolverView', () => {
 			matches ? current : current.replace('云端标题 📘', '更新标题 📝'),
 		)
 		const copy = await f.seedCopy(path, copyText)
-		const { key } = await blobStore.store(encode(base))
+		const storage = await SyncLocalState.forPlugin(f.plugin)
+		const key = await storage.storeBase(encode(base))
 		const stat = {
 			path: copy.path,
 			basename: copy.name,
@@ -402,8 +415,7 @@ describe('ConflictResolverView', () => {
 			isDeleted: false,
 			...copy.stat,
 		}
-		const namespace = getDBKey(TEST_VAULT, TEST_REMOTE)
-		const records = new SyncRecord(namespace, syncRecordKV)
+		const records = new SyncRecord(storage)
 		const copyRecord = {
 			local: stat,
 			remote: stat,
@@ -432,8 +444,6 @@ describe('ConflictResolverView', () => {
 			)
 		} finally {
 			await f.view.onClose()
-			await syncRecordKV.unset(namespace)
-			await blobKV.unset(key)
 		}
 	})
 
@@ -782,5 +792,86 @@ describe('ConflictResolverView', () => {
 				value: origInnerWidth,
 			})
 		}
+	})
+
+	it('discards stale scans during mutateSelected and preserves draft choices on unchanged onEndSync', async () => {
+		const f = createViewFixture()
+		f.seedFile('notes/当前冲突 📘.md', '当前内容 A\n共享')
+		const copy = await f.seedCopy('notes/当前冲突 📘.md', '远端副本 B\n共享')
+		const markerFile = f.seedFile(
+			'notes/延迟扫描 🌱.md',
+			'<<<<<<< local\n甲\n=======\n乙\n>>>>>>> remote',
+		)
+
+		let resolveDeferredScan!: (value: string) => void
+		const baseCachedRead = f.vault.cachedRead
+		f.vault.cachedRead = vi.fn((file: TFile) => {
+			if (file.path === markerFile.path) {
+				return new Promise<string>((resolve) => {
+					resolveDeferredScan = resolve
+				})
+			}
+			return baseCachedRead(file)
+		})
+
+		await f.view.onOpen()
+		await vi.waitFor(() =>
+			expect(findButton(f.view, 'Keep Copy')).toBeDefined(),
+		)
+
+		let resolveTrash!: () => void
+		const baseTrash = f.fileManager.trashFile
+		f.fileManager.trashFile = vi.fn(async (file: TFile) => {
+			if (file.path === copy.path) {
+				await new Promise<void>((resolve) => {
+					resolveTrash = resolve
+				})
+			}
+			await baseTrash(file)
+		})
+
+		// Start resolving the selected copy while the background marker scan is still in flight.
+		findButton(f.view, 'Keep Copy')!.click()
+		await vi.waitFor(() => expect(resolveTrash).toBeDefined())
+
+		// New sync finishes while mutateSelected is active -> must defer refresh until mutation completes.
+		f.seedFile('notes/同步新增 🚀.md', '第一行\n本地\n第三行')
+		await f.seedCopy('notes/同步新增 🚀.md', '第一行\n远端\n第三行')
+		emitEndSync({ showNotice: false, failedCount: 0, conflictCopyCount: 1 })
+
+		// Resolve the stale in-flight scan before completing the mutation.
+		resolveDeferredScan('<<<<<<< local\n甲\n=======\n乙\n>>>>>>> remote')
+		await flushMicrotasks(6)
+		// Stale scan must not resurrect notes/延迟扫描 🌱.md yet.
+		expect(
+			Array.from(f.view.contentEl.querySelectorAll('.ncr-list-item')).map(
+				(el) => el.textContent,
+			),
+		).not.toEqual(expect.arrayContaining([expect.stringContaining('延迟扫描')]))
+
+		// Complete mutation; deferred onEndSync refresh brings in both synced & marker items.
+		resolveTrash()
+		await vi.waitFor(() =>
+			expect(f.view.contentEl.textContent?.includes('同步新增 🚀.md')).toBe(
+				true,
+			),
+		)
+
+		// Resolve one hunk on notes/同步新增 🚀.md, then fire onEndSync with unchanged files -> draft stays intact.
+		f.view.contentEl
+			.querySelector<HTMLButtonElement>('.ncr-pane-accept-btn--right')!
+			.click()
+		await flushMicrotasks(4)
+		expect(
+			f.view.contentEl.querySelectorAll('.ncr-hunk-resolved'),
+		).toHaveLength(1)
+
+		emitEndSync({ showNotice: false, failedCount: 0, conflictCopyCount: 1 })
+		await flushMicrotasks(8)
+		expect(
+			f.view.contentEl.querySelectorAll('.ncr-hunk-resolved'),
+		).toHaveLength(1)
+
+		await f.view.onClose()
 	})
 })

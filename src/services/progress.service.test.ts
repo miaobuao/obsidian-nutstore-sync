@@ -24,6 +24,10 @@ const { notice, modals, outcomes, outcomeModal } = vi.hoisted(() => {
 	const outcomes: {
 		kind: 'scanIssues' | 'failedTasks'
 		items: readonly unknown[]
+		controller?: {
+			getRules: () => readonly unknown[]
+			ignoreTargets: (targets: readonly unknown[]) => Promise<unknown[]>
+		}
 		modalEl: { isConnected: boolean }
 		open: () => void
 		update: (items: readonly unknown[]) => void
@@ -43,13 +47,21 @@ const { notice, modals, outcomes, outcomeModal } = vi.hoisted(() => {
 			constructor(
 				_app: unknown,
 				public items: readonly unknown[],
+				public controller?: {
+					getRules: () => readonly unknown[]
+					ignoreTargets: (targets: readonly unknown[]) => Promise<unknown[]>
+				},
 			) {
 				outcomes.push(this as never)
 			}
 		}
 	return {
 		notice: vi.fn(),
-		modals: [] as { update: () => void; onClose: () => void }[],
+		modals: [] as {
+			update: () => void
+			onClose: () => void
+			refreshIgnoreButtons: () => void
+		}[],
 		outcomes,
 		outcomeModal,
 	}
@@ -67,6 +79,7 @@ vi.mock('~/components/SyncProgressModal', () => ({
 		open = vi.fn()
 		close = vi.fn()
 		update = vi.fn()
+		refreshIgnoreButtons = vi.fn()
 		constructor(
 			_plugin: unknown,
 			readonly onClose: () => void,
@@ -113,6 +126,12 @@ const finished = (
 let running = true
 let active = true
 let service: ProgressService
+let addExcludedFilterPaths: ReturnType<typeof vi.fn>
+const filterRules = {
+	rules: [
+		{ expr: '/preset.md', options: { caseSensitive: false }, type: 'exclude' },
+	],
+}
 beforeEach(() => {
 	obsidianRuntime.reset()
 	obsidianRuntime.onNotice = ({ message }) => notice(message)
@@ -120,9 +139,12 @@ beforeEach(() => {
 	active = true
 	modals.length = 0
 	outcomes.length = 0
+	addExcludedFilterPaths = vi.fn(async () => [])
 	const openConflictResolver = vi.fn()
 	service = new ProgressService({
 		app: {},
+		settings: { filterRules },
+		settingsService: { addExcludedFilterPaths },
 		sync: {
 			executor: { isRunning: () => running },
 			lifecycle: {
@@ -410,11 +432,18 @@ describe('progress service end-of-run outcome', () => {
 		emitEndSync({ showNotice, failedCount, scanIssues })
 	}
 
-	it('lists unreadable paths even after a silent run, refreshing one list', () => {
+	it('lists unreadable paths even after a silent run, refreshing one list', async () => {
 		endWith(false, [], [scanIssue('Notes 笔记🌱/Section')])
 		expect(outcomes).toHaveLength(1)
 		expect(outcomes[0]).toMatchObject({ kind: 'scanIssues' })
 		expect(outcomes[0].items).toEqual([scanIssue('Notes 笔记🌱/Section')])
+		expect(outcomes[0].controller?.getRules()).toBe(filterRules.rules)
+
+		service.showProgressModal()
+		const target = { path: 'Notes 笔记🌱/Section', isDir: true }
+		await outcomes[0].controller?.ignoreTargets([target])
+		expect(addExcludedFilterPaths).toHaveBeenCalledWith([target])
+		expect(modals[0].refreshIgnoreButtons).toHaveBeenCalledOnce()
 
 		endWith(false, [], [scanIssue('Archive/資料📘')])
 		expect(outcomes).toHaveLength(1)
@@ -427,7 +456,7 @@ describe('progress service end-of-run outcome', () => {
 		expect(outcomes).toHaveLength(2)
 	})
 
-	it('shows the failed tasks of a manual run with their reasons', () => {
+	it('shows the failed tasks of a manual run with their reasons', async () => {
 		endWith(true, [
 			done(push('笔记🌱/a.md')),
 			done(pull('Notes/章节 📘.md'), false, '无法连接 <offline>'),
@@ -444,6 +473,10 @@ describe('progress service end-of-run outcome', () => {
 				},
 			],
 		})
+		expect(outcomes[0].controller?.getRules()).toBe(filterRules.rules)
+		const target = { path: 'Notes/章节 📘.md', isDir: false }
+		await outcomes[0].controller?.ignoreTargets([target])
+		expect(addExcludedFilterPaths).toHaveBeenCalledWith([target])
 		expect(notice).not.toHaveBeenCalled()
 	})
 

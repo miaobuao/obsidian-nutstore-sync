@@ -1,3 +1,5 @@
+import type { Vault } from 'obsidian'
+import { join } from 'path-browserify'
 import {
 	getPresetProviders,
 	resetPresetProvidersSource,
@@ -5,6 +7,9 @@ import {
 	setPresetProvidersSource,
 } from '~/ai/catalog/config'
 import { obsidianFetch } from '~/ai/transport/obsidian-fetch'
+import type { AIProviderDefinitions } from '~/ai/core/types'
+import { guardVault } from '~/modules/guard-io'
+import { getLocalStateDir, LocalState } from '~/storage/local-state'
 import logger from '~/utils/logger'
 import { BaseService } from './service.interface'
 import type NutstorePlugin from '..'
@@ -34,15 +39,29 @@ export default class ModelsPresetService extends BaseService {
 		super()
 	}
 
-	initializeFromLocalSettings() {
-		const providers = sanitizePresetProviders(
-			this.plugin.localSettings.ai.presetModels,
+	private createLocalState(vault: Vault = this.plugin.app.vault) {
+		return new LocalState(
+			vault,
+			join(
+				getLocalStateDir(this.plugin.app.vault.configDir),
+				'models.dev.json',
+			),
+			(value): value is AIProviderDefinitions =>
+				sanitizePresetProviders(value) !== undefined,
 		)
-		if (!providers) {
-			resetPresetProvidersSource()
-			return
+	}
+
+	async initializeFromCache() {
+		try {
+			const { value } = await this.createLocalState().read()
+			if (value) {
+				setPresetProvidersSource(value)
+				return
+			}
+		} catch (error) {
+			logger.warn('Could not load models.dev cache', error)
 		}
-		setPresetProvidersSource(providers)
+		resetPresetProvidersSource()
 	}
 
 	async refreshFromRemote(): Promise<ModelsPresetRefreshResult> {
@@ -73,11 +92,12 @@ export default class ModelsPresetService extends BaseService {
 				}
 			}
 			const nextCounts = countProvidersAndModels(providers)
+			const guardedState = this.createLocalState(
+				guardVault(this.plugin.app.vault, scope.check, scope.track),
+			)
+			await guardedState.write(providers)
+			scope.check()
 			setPresetProvidersSource(providers)
-			this.plugin.localSettings.ai.presetModels = providers
-			this.plugin.localSettings.ai.presetModelsUpdatedAt =
-				new Date().toISOString()
-			await this.plugin.settingsService.saveLocalSettings()
 			return {
 				success: true,
 				providersDelta:

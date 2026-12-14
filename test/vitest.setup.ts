@@ -18,6 +18,7 @@ if (!globalThis.crypto) {
  * `vi.useFakeTimers()`.
  */
 if (typeof window === 'undefined') {
+	const localStorage = new Map<string, string>()
 	const minimalDocument = {
 		addEventListener: () => {},
 		removeEventListener: () => {},
@@ -43,6 +44,10 @@ if (typeof window === 'undefined') {
 		addEventListener: () => {},
 		removeEventListener: () => {},
 		location: { href: 'app://obsidian.md/', protocol: 'app:' },
+		localStorage: {
+			getItem: (key: string) => localStorage.get(key) ?? null,
+			setItem: (key: string, value: string) => localStorage.set(key, value),
+		},
 		navigator: { userAgent: 'ObsidianTestNode' },
 		get fetch() {
 			return globalThis.fetch

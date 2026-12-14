@@ -12,6 +12,13 @@ import type {
 	SyncRunSnapshot,
 	SyncTaskRecord,
 } from '~/services/progress.service'
+import { SkipReason } from '~/sync/tasks/skipped.task'
+import {
+	appendExcludePathRules,
+	type FilterPathTarget,
+	type GlobFilterRule,
+} from '~/utils/glob-match'
+import { flushUntil } from '@test/harness/async-scheduler'
 import SyncProgressModal from './SyncProgressModal'
 
 const notice = vi.fn()
@@ -64,12 +71,28 @@ function mount(preparation: SyncPreparationProgress = scanning()) {
 	const set = (patch: Partial<SyncRunSnapshot>) => {
 		progress.modalRun = { ...progress.modalRun, ...patch }
 	}
-	const settings = { skipLargeFiles: { maxSize: '' } }
+	const settings = {
+		skipLargeFiles: { maxSize: '' },
+		filterRules: { rules: [] as GlobFilterRule[] },
+	}
+	const addExcludedFilterPaths = vi.fn(
+		async (targets: readonly FilterPathTarget[]) => {
+			const next = appendExcludePathRules(settings.filterRules.rules, targets)
+			settings.filterRules.rules = next.rules
+			return next.added
+		},
+	)
 	const showScanIssues = vi.fn()
 	const modal = new SyncProgressModal({
 		app: {},
 		settings,
-		sync: { progress: Object.assign(progress, { showScanIssues }) },
+		settingsService: { addExcludedFilterPaths },
+		sync: {
+			progress: Object.assign(progress, {
+				showScanIssues,
+				isShowingRetainedRun: () => false,
+			}),
+		},
 	} as unknown as NutstorePlugin)
 	modals.push(modal)
 	modal.onOpen()
@@ -80,6 +103,7 @@ function mount(preparation: SyncPreparationProgress = scanning()) {
 		progress,
 		set,
 		settings,
+		addExcludedFilterPaths,
 		showScanIssues,
 		find,
 		bar: find('primary').querySelector<HTMLElement>(
@@ -439,4 +463,140 @@ describe('sync progress modal', () => {
 			expect(rowText).toContain(expectedPath)
 		},
 	)
+
+	it.each(['zh', 'en'])(
+		'offers inline ignore only for failed and skipped rows and refreshes sibling rows in %s',
+		async (language) => {
+			await i18n.changeLanguage(language)
+			const { modal, set, find, settings, addExcludedFilterPaths } = mount()
+			set({
+				status: 'failedTasks',
+				preparation: null,
+				total: 4,
+				failedCount: 2,
+				completed: [
+					{
+						kind: 'upload',
+						localPath: '正常 🌿.md',
+						success: true,
+					},
+					{
+						kind: 'skip',
+						skipReason: SkipReason.FileTooLarge,
+						localPath: '附件 📦/大文件?*[1].bin',
+						success: true,
+					},
+					{
+						kind: 'createRemoteDir',
+						localPath: '目录 📘',
+						success: false,
+						error: 'Permission denied',
+					},
+					{
+						kind: 'upload',
+						localPath: '目录 📘/子文档.md',
+						success: false,
+						error: 'Parent missing',
+					},
+				],
+				current: { kind: 'download', localPath: '进行中.md' },
+				currentInFlight: true,
+			})
+			modal.update()
+
+			const rows = Array.from(
+				find('files-list').querySelectorAll<HTMLElement>(':scope > div'),
+			)
+			// Newest row is prepended: [in-flight, child upload, dir failure, skipped, normal upload]
+			expect(rows).toHaveLength(5)
+			expect(rows[0].querySelector('button')).toBeNull()
+			expect(rows[4].querySelector('button')).toBeNull()
+
+			const skipRow = rows[3]
+			expect(
+				skipRow.querySelector('.nutstore-sync-progress__file-label')
+					?.textContent,
+			).toBe(i18n.t('sync.fileOp.skip'))
+			expect(
+				skipRow.querySelector('.nutstore-sync-progress__file-note')
+					?.textContent,
+			).toBe(i18n.t('sync.skipReason.file-too-large'))
+
+			const skipButton = skipRow.querySelector<HTMLButtonElement>('button')!
+			expect(skipButton.textContent).toBe(i18n.t('failedTasks.ignore'))
+			skipButton.click()
+			await flushUntil(() => expect(skipButton.disabled).toBe(true))
+
+			expect(addExcludedFilterPaths).toHaveBeenCalledWith([
+				{ path: '附件 📦/大文件?*[1].bin' },
+			])
+			expect(settings.filterRules.rules.map((r) => r.expr)).toEqual([
+				'/附件 📦/大文件\\?\\*\\[1].bin',
+			])
+			expect(skipButton.getAttribute('data-ignored')).toBe('true')
+			expect(skipButton.textContent).toBe(i18n.t('failedTasks.ignored'))
+
+			// Ignoring the failed directory row also flips its failed child row.
+			const dirButton = rows[2].querySelector<HTMLButtonElement>('button')!
+			const childButton = rows[1].querySelector<HTMLButtonElement>('button')!
+			dirButton.click()
+			await flushUntil(() => expect(dirButton.disabled).toBe(true))
+			expect(childButton.disabled).toBe(true)
+			expect(childButton.getAttribute('data-ignored')).toBe('true')
+			expect(childButton.textContent).toBe(i18n.t('failedTasks.ignored'))
+		},
+	)
+
+	it('recovers ignore button when saving fails and syncs external rule additions', async () => {
+		const { modal, set, find, settings, addExcludedFilterPaths } = mount()
+		set({
+			status: 'failedTasks',
+			preparation: null,
+			total: 2,
+			failedCount: 1,
+			completed: [
+				{
+					kind: 'skip',
+					skipReason: SkipReason.FolderContainsIgnoredItems,
+					localPath: '归档 🌱',
+					success: true,
+				},
+				{
+					kind: 'download',
+					localPath: '笔记 📚/内容.md',
+					success: false,
+					error: 'Network error',
+				},
+			],
+		})
+		modal.update()
+
+		const rows = Array.from(
+			find('files-list').querySelectorAll<HTMLElement>(':scope > div'),
+		)
+		const downloadButton = rows[0].querySelector<HTMLButtonElement>('button')!
+		const skipButton = rows[1].querySelector<HTMLButtonElement>('button')!
+
+		addExcludedFilterPaths.mockRejectedValueOnce(new Error('disk error'))
+		downloadButton.click()
+		await flushUntil(() =>
+			expect(notice).toHaveBeenLastCalledWith(
+				i18n.t('failedTasks.ignoreFailed'),
+				undefined,
+			),
+		)
+		expect(downloadButton.disabled).toBe(false)
+		expect(downloadButton.hasAttribute('data-ignored')).toBe(false)
+
+		settings.filterRules.rules = [
+			{
+				expr: '/归档 🌱',
+				options: { caseSensitive: false },
+				type: 'exclude',
+			},
+		]
+		modal.refreshIgnoreButtons()
+		expect(skipButton.disabled).toBe(true)
+		expect(skipButton.getAttribute('data-ignored')).toBe('true')
+	})
 })

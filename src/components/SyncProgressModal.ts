@@ -9,10 +9,19 @@ import {
 import { describeSyncError } from '~/utils/describe-sync-error'
 import {
 	formatTaskDisplayPath,
+	getSkipReasonText,
 	getTaskLabel,
 	type TaskKind,
 } from '~/utils/get-task-name'
+import { compileFilterRules, type FilterPathTarget } from '~/utils/glob-match'
 import { getSyncPreparationText } from '~/utils/sync-preparation-text'
+import {
+	applyIgnoreButtonState,
+	areTargetsExcluded,
+	executeIgnoreTargets,
+	getTaskIgnoreTargets,
+	type SyncFilterRuleController,
+} from './sync-filter-ignore'
 import NutstorePlugin from '..'
 import {
 	emitCancelSync,
@@ -115,6 +124,9 @@ export default class SyncProgressModal extends Modal {
 	private scanIssuesSummary!: HTMLDivElement
 	private scanIssuesText!: HTMLSpanElement
 	private scanIssuesButton!: ButtonComponent
+	private conflictCopySummary!: HTMLDivElement
+	private conflictCopyText!: HTMLSpanElement
+	private conflictCopyButton!: ButtonComponent
 	private progressBar!: HTMLDivElement
 	private progressText!: HTMLDivElement
 	private progressLabel!: HTMLDivElement
@@ -132,6 +144,12 @@ export default class SyncProgressModal extends Modal {
 	private renderedRecords?: readonly SyncTaskRecord[]
 	private renderedCount = 0
 	private inFlightRow: HTMLElement | null = null
+	private isOpen = false
+	private ignoreRows: Array<{
+		targets: FilterPathTarget[]
+		button: HTMLButtonElement
+		pending: boolean
+	}> = []
 	private updateMtimeSubscription: Subscription
 	private stopButtonComponent!: ButtonComponent
 	private hideButtonComponent!: ButtonComponent
@@ -148,6 +166,7 @@ export default class SyncProgressModal extends Modal {
 		super(plugin.app)
 		this.updateMtimeSubscription = onSyncUpdateMtimeProgress().subscribe(
 			(progress) => {
+				if (this.plugin.sync.progress.isShowingRetainedRun()) return
 				this.updateCacheProgress(progress.total, progress.completed)
 			},
 		)
@@ -198,6 +217,17 @@ export default class SyncProgressModal extends Modal {
 			)
 			// Per update, so a language change while the view is open applies here too.
 			this.scanIssuesButton.setButtonText(i18n.t('scanIssues.view'))
+		}
+
+		const conflictCopyCount = run.conflictCopyCount ?? 0
+		this.conflictCopySummary.toggle(conflictCopyCount > 0)
+		if (conflictCopyCount > 0) {
+			this.conflictCopyText.setText(
+				i18n.t('conflictResolver.syncNotice', { count: conflictCopyCount }),
+			)
+			this.conflictCopyButton.setButtonText(
+				i18n.t('conflictResolver.syncNoticeAction'),
+			)
 		}
 
 		this.updateHeader(run, preparationText?.operation)
@@ -303,12 +333,16 @@ export default class SyncProgressModal extends Modal {
 			this.renderedRecords = completed
 			this.renderedCount = 0
 			this.inFlightRow = null
+			this.ignoreRows = []
 		}
 		this.inFlightRow?.remove()
 		this.inFlightRow = null
 		for (; this.renderedCount < completed.length; this.renderedCount++) {
 			const record = completed[this.renderedCount]
 			this.renderTaskRow(record, record.success ? 'success' : 'failed')
+		}
+		if (this.ignoreRows.length > 0) {
+			this.refreshIgnoreButtons()
 		}
 		// An ended run has no task in flight, even if one was the last to start.
 		if (current && currentInFlight) {
@@ -415,50 +449,121 @@ export default class SyncProgressModal extends Modal {
 		)
 	}
 
+	public refreshIgnoreButtons(): void {
+		if (!this.isOpen || this.ignoreRows.length === 0) return
+		const compiled = compileFilterRules(this.plugin.settings.filterRules.rules)
+		for (const row of this.ignoreRows) {
+			applyIgnoreButtonState(row.button, {
+				ignored: areTargetsExcluded(row.targets, compiled),
+				pending: row.pending,
+				disabled: row.targets.length === 0,
+			})
+		}
+	}
+
+	private getFilterController(): SyncFilterRuleController {
+		return {
+			getRules: () => this.plugin.settings.filterRules.rules,
+			ignoreTargets: (targets) =>
+				this.plugin.settingsService.addExcludedFilterPaths(targets),
+		}
+	}
+
+	private async handleIgnoreRow(
+		displayPath: string,
+		row: {
+			targets: FilterPathTarget[]
+			button: HTMLButtonElement
+			pending: boolean
+		},
+	): Promise<void> {
+		if (row.pending || row.button.disabled || row.targets.length === 0) {
+			return
+		}
+		row.pending = true
+		row.button.disabled = true
+		try {
+			await executeIgnoreTargets(
+				this.getFilterController(),
+				row.targets,
+				displayPath,
+			)
+		} finally {
+			row.pending = false
+			this.refreshIgnoreButtons()
+		}
+	}
+
 	private renderTaskRow(
 		file: SyncTaskRef | SyncTaskRecord,
 		status: 'in-progress' | 'success' | 'failed',
 	): HTMLElement {
+		const isSkip = file.kind === 'skip'
 		const iconCls =
 			status === 'in-progress'
-				? ':uno: text-[var(--text-warning)]'
+				? 'nutstore-sync-progress__file-icon nutstore-sync-progress__file-icon--in-progress'
 				: status === 'failed'
-					? ':uno: text-[var(--text-error)]'
-					: ':uno: text-[var(--text-muted)]'
+					? 'nutstore-sync-progress__file-icon nutstore-sync-progress__file-icon--failed'
+					: isSkip
+						? 'nutstore-sync-progress__file-icon nutstore-sync-progress__file-icon--skip'
+						: 'nutstore-sync-progress__file-icon'
 		const labelCls =
 			status === 'failed'
-				? ':uno: text-[var(--text-error)]'
-				: ':uno: text-[var(--text-normal)]'
+				? 'nutstore-sync-progress__file-label nutstore-sync-progress__file-label--failed'
+				: 'nutstore-sync-progress__file-label'
 
 		const item = this.filesList.createDiv({
-			cls: ':uno: flex items-center p-1 rounded text-2.5 gap-2 hover:bg-[var(--background-secondary)]',
+			cls: 'nutstore-sync-progress__file-row',
 		})
 
 		const icon = item.createSpan({ cls: iconCls })
 		setIcon(icon, TASK_ICONS[file.kind])
 
-		const typeLabel = item.createSpan({
-			cls: `:uno: flex-none w-17 md:w-24 font-500 ${labelCls}`,
-		})
-		typeLabel.setText(getTaskLabel(file))
+		const typeLabel = item.createSpan({ cls: labelCls })
+		typeLabel.setText(isSkip ? i18n.t('sync.fileOp.skip') : getTaskLabel(file))
 
-		const detail = item.createDiv({ cls: ':uno: flex-1 min-w-0' })
+		const detail = item.createDiv({
+			cls: 'nutstore-sync-progress__file-detail',
+		})
+		const displayPath = formatTaskDisplayPath(file)
 		detail
-			.createDiv({ cls: ':uno: break-all' })
-			.setText(i18n.t('sync.filePath', { path: formatTaskDisplayPath(file) }))
+			.createDiv({ cls: 'nutstore-sync-progress__file-path' })
+			.setText(i18n.t('sync.filePath', { path: displayPath }))
 		const error = 'error' in file ? file.error : undefined
-		if (status === 'failed' && error) {
+		const note =
+			status === 'failed'
+				? error
+				: isSkip
+					? getSkipReasonText(file.skipReason)
+					: undefined
+		if (note) {
 			detail
-				.createDiv({
-					cls: ':uno: break-all text-[var(--text-muted)]',
-				})
-				.setText(error)
+				.createDiv({ cls: 'nutstore-sync-progress__file-note' })
+				.setText(note)
 		}
+
+		if (status === 'failed' || (status === 'success' && isSkip)) {
+			const targets = getTaskIgnoreTargets(file)
+			if (targets.length > 0) {
+				const button = item.createEl('button', {
+					cls: 'ns-sync-ignore-btn nutstore-sync-progress__ignore-btn',
+					attr: { type: 'button' },
+				})
+				const rowState = { targets, button, pending: false }
+				button.addEventListener('click', () => {
+					void this.handleIgnoreRow(displayPath, rowState)
+				})
+				this.ignoreRows.push(rowState)
+			}
+		}
+
 		this.filesList.prepend(item)
 		return item
 	}
 
 	onOpen() {
+		this.isOpen = true
+		this.ignoreRows = []
 		const { contentEl } = this
 		contentEl.empty()
 		this.modalEl.addClass('nutstore-sync-progress-modal')
@@ -510,6 +615,18 @@ export default class SyncProgressModal extends Modal {
 			this.plugin.sync.progress.showScanIssues(
 				this.plugin.sync.progress.modalRun?.scanIssues ?? [],
 			),
+		)
+
+		const conflictCopySummary = container.createDiv({
+			cls: 'nutstore-sync-progress__scan-issues',
+		})
+		conflictCopySummary.hide()
+		this.conflictCopyText = conflictCopySummary.createSpan()
+		this.conflictCopyButton = new ButtonComponent(conflictCopySummary).onClick(
+			() => {
+				this.close()
+				void this.plugin.sync.openConflictResolver()
+			},
 		)
 
 		const progressCard = container.createDiv({
@@ -622,6 +739,7 @@ export default class SyncProgressModal extends Modal {
 		this.statusSection = statusSection
 		this.statusMessage = statusMessage
 		this.scanIssuesSummary = scanIssuesSummary
+		this.conflictCopySummary = conflictCopySummary
 		this.progressBar = progressBar
 		this.progressText = progressText
 		this.progressLabel = progressLabel
@@ -656,6 +774,8 @@ export default class SyncProgressModal extends Modal {
 	}
 
 	onClose(): void {
+		this.isOpen = false
+		this.ignoreRows = []
 		this.updateMtimeSubscription.unsubscribe()
 		const { contentEl } = this
 		contentEl.empty()

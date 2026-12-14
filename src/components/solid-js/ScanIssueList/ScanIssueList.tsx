@@ -1,15 +1,21 @@
-import { For } from 'solid-js'
+import { For, Show } from 'solid-js'
+import { t } from '../i18n'
 import { createVirtualRows } from '../virtual-rows'
 
 /** One unreadable path, already phrased for display. */
 export interface ScanIssueRow {
+	key: string
 	path: string
 	step: string
 	cause: string
+	canIgnore: boolean
+	ignored: boolean
+	pending: boolean
 }
 
 export interface ScanIssueListProps {
 	items: ScanIssueRow[]
+	onIgnore?: (row: ScanIssueRow) => void
 }
 
 const ROW_ESTIMATE = 72
@@ -48,11 +54,31 @@ export default function ScanIssueList(props: ScanIssueListProps) {
 								style={{ transform: `translateY(${row.start}px)` }}
 							>
 								<div class="scan-issues-item">
-									<div class="scan-issues-path">{item()?.path}</div>
-									<div class="scan-issues-detail">
-										<span class="scan-issues-step">{item()?.step}</span>
-										<span class="scan-issues-cause">{item()?.cause}</span>
+									<div class="scan-issues-body">
+										<div class="scan-issues-path">{item()?.path}</div>
+										<div class="scan-issues-detail">
+											<span class="scan-issues-step">{item()?.step}</span>
+											<span class="scan-issues-cause">{item()?.cause}</span>
+										</div>
 									</div>
+									<Show when={item()?.canIgnore}>
+										<button
+											type="button"
+											class="ns-sync-ignore-btn scan-issues-ignore-btn"
+											data-ignored={item()?.ignored ? 'true' : undefined}
+											disabled={item()?.ignored || item()?.pending}
+											onClick={() => {
+												const current = item()
+												if (current) props.onIgnore?.(current)
+											}}
+										>
+											{t(
+												item()?.ignored
+													? 'failedTasks.ignored'
+													: 'failedTasks.ignore',
+											)}
+										</button>
+									</Show>
 								</div>
 							</div>
 						)

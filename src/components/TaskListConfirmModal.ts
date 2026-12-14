@@ -18,9 +18,10 @@ export default class TaskListConfirmModal extends Modal {
 	constructor(
 		app: App,
 		private tasks: BaseTask[],
+		preselect = true,
 	) {
 		super(app)
-		this.selectedTasks = Array.from({ length: tasks.length }, () => true)
+		this.selectedTasks = Array.from({ length: tasks.length }, () => preselect)
 	}
 
 	onOpen() {

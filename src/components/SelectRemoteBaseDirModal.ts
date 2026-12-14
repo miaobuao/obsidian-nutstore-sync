@@ -2,12 +2,20 @@ import { App, Modal } from 'obsidian'
 import NutstorePlugin from '..'
 
 import { getDirectoryContents } from '~/api/webdav'
+import { throwIfAborted } from '~/utils/abort'
 import { fileStatToStatModel } from '~/utils/file-stat-to-stat-model'
 import { mkdirsWebDAV } from '~/utils/mkdirs-webdav'
 import { stdRemotePath } from '~/utils/std-remote-path'
-import { mountWebDAVExplorer } from '../components/solid-js'
+import {
+	mountWebDAVExplorer,
+	type WebDAVExplorerController,
+} from '../components/solid-js'
 
 export default class SelectRemoteBaseDirModal extends Modal {
+	private controller?: WebDAVExplorerController
+	private abortController?: AbortController
+	private closed = false
+
 	constructor(
 		app: App,
 		private plugin: NutstorePlugin,
@@ -17,38 +25,58 @@ export default class SelectRemoteBaseDirModal extends Modal {
 	}
 
 	async onOpen() {
+		this.closed = false
+		const abortController = new AbortController()
+		this.abortController = abortController
 		const scope = this.plugin.sync.lifecycle.scope
 		scope.ownModal(this)
+		const check = () => {
+			scope.check()
+			throwIfAborted(abortController.signal)
+		}
 		const { contentEl } = this
 
 		const explorer = createDiv()
 		contentEl.appendChild(explorer)
 
-		const webdav = await this.plugin.sync.webdav.createWebDAVClient()
+		const connection = this.plugin.getConnectionSnapshot()
+		const webdav = await this.plugin.sync.webdav.createWebDAVClient(
+			check,
+			connection,
+		)
+		if (this.closed || abortController.signal.aborted) return
 
-		mountWebDAVExplorer(explorer, {
+		this.controller?.destroy()
+		this.controller = mountWebDAVExplorer(explorer, {
 			fs: {
 				ls: async (target: string) => {
-					const token = await this.plugin.getToken()
+					check()
+					const token = await this.plugin.getToken(connection)
+					check()
 					const items = await getDirectoryContents(
-						this.plugin.settings,
+						connection,
 						token,
 						target,
-						scope.check,
+						check,
 					)
+					check()
 					return items.map(fileStatToStatModel)
 				},
 				mkdirs: async (path: string) => {
+					check()
 					await mkdirsWebDAV(webdav, path)
 				},
 			},
 			onClose: () => {
+				if (this.closed) return
 				explorer.remove()
 				this.close()
 			},
 			onConfirm: (path) => {
-				scope.check()
+				if (this.closed) return
+				check()
 				void Promise.resolve(this.onConfirm(stdRemotePath(path))).then(() => {
+					if (this.closed) return
 					explorer.remove()
 					this.close()
 				})
@@ -57,6 +85,11 @@ export default class SelectRemoteBaseDirModal extends Modal {
 	}
 
 	onClose() {
+		this.closed = true
+		this.abortController?.abort()
+		this.abortController = undefined
+		this.controller?.destroy()
+		this.controller = undefined
 		const { contentEl } = this
 		contentEl.empty()
 	}
