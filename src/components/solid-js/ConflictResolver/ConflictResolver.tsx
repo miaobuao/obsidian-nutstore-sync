@@ -119,7 +119,10 @@ function CopyTabs(props: {
 }) {
 	return (
 		<Show when={props.copies.length > 1}>
-			<div class="ncr-copy-tabs" role="tablist">
+			<div
+				class=":uno: ncr-copy-tabs flex flex-nowrap overflow-x-auto gap-0.5 px-3.5 border-t border-t-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]"
+				role="tablist"
+			>
 				<For each={props.copies}>
 					{(copy, index) => (
 						<button
@@ -141,7 +144,7 @@ function CopyTabs(props: {
 								})}
 							</span>
 							<Show when={copy.mtime > 0}>
-								<span class="ncr-copy-tab-time">
+								<span class=":uno: font-[var(--font-interface)] text-[var(--text-faint)] text-[11px]">
 									{formatShortTime(copy.mtime)}
 								</span>
 							</Show>
@@ -180,25 +183,31 @@ function getCopyTabs(
 
 function MetaRows(props: { meta: FileMetaInfo; dimensions?: string }) {
 	return (
-		<div class="ncr-meta-grid">
+		<div class=":uno: ncr-meta-grid flex flex-col gap-1 px-2.5 py-2 border-t border-t-solid border-[var(--background-modifier-border)]">
 			<Show when={props.dimensions}>
-				<div class="ncr-meta-item">
-					<span class="ncr-meta-label">
+				<div class=":uno: flex items-center justify-between gap-3 text-size-[var(--font-ui-smaller)]">
+					<span class=":uno: text-[var(--text-muted)]">
 						{t('conflictResolver.metaDimensions')}
 					</span>
-					<span class="ncr-meta-value">{props.dimensions}</span>
+					<span class=":uno: text-[var(--text-normal)] tabular-nums">
+						{props.dimensions}
+					</span>
 				</div>
 			</Show>
-			<div class="ncr-meta-item">
-				<span class="ncr-meta-label">{t('conflictResolver.metaSize')}</span>
-				<span class="ncr-meta-value">{formatByteSize(props.meta.size)}</span>
+			<div class=":uno: flex items-center justify-between gap-3 text-size-[var(--font-ui-smaller)]">
+				<span class=":uno: text-[var(--text-muted)]">
+					{t('conflictResolver.metaSize')}
+				</span>
+				<span class=":uno: text-[var(--text-normal)] tabular-nums">
+					{formatByteSize(props.meta.size)}
+				</span>
 			</div>
 			<Show when={props.meta.mtime > 0}>
-				<div class="ncr-meta-item">
-					<span class="ncr-meta-label">
+				<div class=":uno: flex items-center justify-between gap-3 text-size-[var(--font-ui-smaller)]">
+					<span class=":uno: text-[var(--text-muted)]">
 						{t('conflictResolver.metaModified')}
 					</span>
-					<span class="ncr-meta-value">
+					<span class=":uno: text-[var(--text-normal)] tabular-nums">
 						{formatShortTime(props.meta.mtime)}
 					</span>
 				</div>
@@ -295,7 +304,7 @@ function CommonSegmentView(props: {
 		<div
 			class={isModified() ? 'ncr-common-block is-modified' : 'ncr-common-block'}
 		>
-			<div class="ncr-common-body">
+			<div class=":uno: flex-auto min-w-0">
 				<Show
 					when={isCollapsed()}
 					fallback={
@@ -319,18 +328,18 @@ function CommonSegmentView(props: {
 										props.onToggle()
 									}}
 								>
-									<span class="ncr-collapse-line" />
-									<span class="ncr-collapse-label">
+									<span class=":uno: flex-auto h-px bg-[var(--background-modifier-border)]" />
+									<span class=":uno: ncr-collapse-label shrink-0 px-2 py-px rounded-full border border-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
 										{t('conflictResolver.hideUnchanged')}
 									</span>
-									<span class="ncr-collapse-line" />
+									<span class=":uno: flex-auto h-px bg-[var(--background-modifier-border)]" />
 								</button>
 							</Show>
 						</>
 					}
 				>
 					<div
-						class="ncr-collapsed-preview"
+						class=":uno: cursor-text"
 						onClick={(e) => {
 							if (hasActiveTextSelection(e.currentTarget)) return
 							setFocusAfterExpand(true)
@@ -349,14 +358,14 @@ function CommonSegmentView(props: {
 							props.onToggle()
 						}}
 					>
-						<span class="ncr-collapse-line" />
-						<span class="ncr-collapse-label">
+						<span class=":uno: flex-auto h-px bg-[var(--background-modifier-border)]" />
+						<span class=":uno: ncr-collapse-label shrink-0 px-2 py-px rounded-full border border-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
 							{t('conflictResolver.showUnchanged', { count: hiddenCount() })}
 						</span>
-						<span class="ncr-collapse-line" />
+						<span class=":uno: flex-auto h-px bg-[var(--background-modifier-border)]" />
 					</button>
 					<div
-						class="ncr-collapsed-preview"
+						class=":uno: cursor-text"
 						onClick={(e) => {
 							if (hasActiveTextSelection(e.currentTarget)) return
 							setFocusAfterExpand(true)
@@ -371,8 +380,8 @@ function CommonSegmentView(props: {
 			</div>
 
 			<Show when={isModified()}>
-				<div class="ncr-cell-actions is-visible">
-					<span class="ncr-choice-pill">
+				<div class=":uno: ncr-cell-actions is-visible shrink-0 flex items-center gap-1">
+					<span class=":uno: px-1.5 py-px rounded-[var(--radius-s)] bg-[var(--background-secondary)] text-[var(--text-muted)] text-[11px]">
 						{t('conflictResolver.choiceTags.custom')}
 					</span>
 					<button
@@ -474,7 +483,7 @@ function HunkSegmentView(props: {
 
 	return (
 		<div
-			class="ncr-hunk"
+			class=":uno: ncr-hunk my-1.5"
 			data-hunk-id={props.hunk.id}
 			ref={(el) => {
 				hunkEl = el
@@ -483,13 +492,15 @@ function HunkSegmentView(props: {
 		>
 			<Switch>
 				<Match when={props.choice !== undefined && resolvedText() !== null}>
-					<div class={`ncr-hunk-resolved ${resolvedVariantClass()}`}>
-						<div class="ncr-hunk-resolved-main">
-							<div class="ncr-hunk-resolved-body">
+					<div
+						class={`:uno: ncr-hunk-resolved ${resolvedVariantClass()} flex flex-col gap-1.5 px-2.5 py-1`}
+					>
+						<div class=":uno: ncr-hunk-resolved-main flex items-start justify-between gap-2.5">
+							<div class=":uno: flex-auto min-w-0">
 								<Show
 									when={props.choice?.kind !== 'none'}
 									fallback={
-										<span class="ncr-empty-hint">
+										<span class=":uno: text-size-[var(--font-ui-smaller)] italic text-[var(--text-faint)]">
 											{t('conflictResolver.removedHunk')}
 										</span>
 									}
@@ -506,8 +517,10 @@ function HunkSegmentView(props: {
 									/>
 								</Show>
 							</div>
-							<div class="ncr-hunk-resolved-bar">
-								<span class="ncr-choice-pill">{choiceLabel()}</span>
+							<div class=":uno: ncr-hunk-resolved-bar shrink-0 flex items-center gap-1">
+								<span class=":uno: px-1.5 py-px rounded-[var(--radius-s)] bg-[var(--background-secondary)] text-[var(--text-muted)] text-[11px]">
+									{choiceLabel()}
+								</span>
 								<button
 									type="button"
 									class="ncr-link-btn"
@@ -529,17 +542,21 @@ function HunkSegmentView(props: {
 							</div>
 						</div>
 						<Show when={props.showReference}>
-							<div class="ncr-editor-ref-grid">
-								<div class="ncr-editor-ref-card ncr-editor-ref-card--left">
-									<div class="ncr-card-label">{leftTitle()}</div>
+							<div class=":uno: ncr-editor-ref-grid bg-[var(--background-primary-alt)] border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-s)] overflow-hidden">
+								<div class=":uno: ncr-editor-ref-card--left px-2.5 py-2">
+									<div class=":uno: text-[11px] font-semibold text-[var(--text-muted)]">
+										{leftTitle()}
+									</div>
 									<pre class="ncr-code-pre">
 										{props.hunk.leftLines.length > 0
 											? props.hunk.leftLines.join('\n')
 											: t('conflictResolver.emptySide')}
 									</pre>
 								</div>
-								<div class="ncr-editor-ref-card ncr-editor-ref-card--right">
-									<div class="ncr-card-label">{rightTitle()}</div>
+								<div class=":uno: px-2.5 py-2">
+									<div class=":uno: text-[11px] font-semibold text-[var(--text-muted)]">
+										{rightTitle()}
+									</div>
 									<pre class="ncr-code-pre">
 										{props.hunk.rightLines.length > 0
 											? props.hunk.rightLines.join('\n')
@@ -551,10 +568,10 @@ function HunkSegmentView(props: {
 					</div>
 				</Match>
 				<Match when={true}>
-					<div class="ncr-hunk-undecided">
+					<div class=":uno: flex flex-col border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-primary)] overflow-hidden">
 						<div class="ncr-cards-grid">
 							<div
-								class="ncr-choice-card ncr-choice-card--left"
+								class=":uno: ncr-choice-card ncr-choice-card--left flex flex-col min-w-0 bg-[var(--background-primary)] cursor-pointer hover:bg-[var(--background-primary-alt)]"
 								onClick={(e) => {
 									if (props.busy || hasActiveTextSelection(e.currentTarget)) {
 										return
@@ -562,12 +579,16 @@ function HunkSegmentView(props: {
 									props.onSelectChoice({ kind: 'left' })
 								}}
 							>
-								<div class="ncr-card-header">
-									<div class="ncr-card-meta">
+								<div class=":uno: ncr-card-header flex items-center justify-between gap-2 min-h-[30px] px-2.5 py-1 border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+									<div class=":uno: flex items-center gap-1.5 min-w-0">
 										<span class="ncr-card-dot ncr-card-dot--left" />
-										<span class="ncr-card-title">{leftTitle()}</span>
+										<span class=":uno: text-size-[var(--font-ui-smaller)] font-semibold text-[var(--text-normal)] truncate">
+											{leftTitle()}
+										</span>
 										<Show when={leftMetaTime()}>
-											<span class="ncr-card-time">{leftMetaTime()}</span>
+											<span class=":uno: shrink-0 text-[11px] text-[var(--text-faint)] tabular-nums">
+												{leftMetaTime()}
+											</span>
 										</Show>
 									</div>
 									<button
@@ -582,11 +603,11 @@ function HunkSegmentView(props: {
 										{t('conflictResolver.useThis')}
 									</button>
 								</div>
-								<div class="ncr-card-body">
+								<div class=":uno: px-2.5 py-2 flex-auto">
 									<Show
 										when={props.hunk.leftLines.length > 0}
 										fallback={
-											<span class="ncr-empty-hint">
+											<span class=":uno: text-size-[var(--font-ui-smaller)] italic text-[var(--text-faint)]">
 												{t('conflictResolver.emptySide')}
 											</span>
 										}
@@ -594,7 +615,7 @@ function HunkSegmentView(props: {
 										<Show
 											when={!isBlankLinesOnly(props.hunk.leftLines)}
 											fallback={
-												<span class="ncr-empty-hint">
+												<span class=":uno: text-size-[var(--font-ui-smaller)] italic text-[var(--text-faint)]">
 													{t('conflictResolver.blankLines', {
 														count: props.hunk.leftLines.length,
 													})}
@@ -622,7 +643,7 @@ function HunkSegmentView(props: {
 							</div>
 
 							<div
-								class="ncr-choice-card ncr-choice-card--right"
+								class=":uno: ncr-choice-card ncr-choice-card--right flex flex-col min-w-0 bg-[var(--background-primary)] cursor-pointer hover:bg-[var(--background-primary-alt)]"
 								onClick={(e) => {
 									if (props.busy || hasActiveTextSelection(e.currentTarget)) {
 										return
@@ -630,12 +651,16 @@ function HunkSegmentView(props: {
 									props.onSelectChoice({ kind: 'right' })
 								}}
 							>
-								<div class="ncr-card-header">
-									<div class="ncr-card-meta">
+								<div class=":uno: ncr-card-header flex items-center justify-between gap-2 min-h-[30px] px-2.5 py-1 border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+									<div class=":uno: flex items-center gap-1.5 min-w-0">
 										<span class="ncr-card-dot ncr-card-dot--right" />
-										<span class="ncr-card-title">{rightTitle()}</span>
+										<span class=":uno: text-size-[var(--font-ui-smaller)] font-semibold text-[var(--text-normal)] truncate">
+											{rightTitle()}
+										</span>
 										<Show when={rightMetaTime()}>
-											<span class="ncr-card-time">{rightMetaTime()}</span>
+											<span class=":uno: shrink-0 text-[11px] text-[var(--text-faint)] tabular-nums">
+												{rightMetaTime()}
+											</span>
 										</Show>
 									</div>
 									<button
@@ -650,11 +675,11 @@ function HunkSegmentView(props: {
 										{t('conflictResolver.useThis')}
 									</button>
 								</div>
-								<div class="ncr-card-body">
+								<div class=":uno: px-2.5 py-2 flex-auto">
 									<Show
 										when={props.hunk.rightLines.length > 0}
 										fallback={
-											<span class="ncr-empty-hint">
+											<span class=":uno: text-size-[var(--font-ui-smaller)] italic text-[var(--text-faint)]">
 												{t('conflictResolver.emptySide')}
 											</span>
 										}
@@ -662,7 +687,7 @@ function HunkSegmentView(props: {
 										<Show
 											when={!isBlankLinesOnly(props.hunk.rightLines)}
 											fallback={
-												<span class="ncr-empty-hint">
+												<span class=":uno: text-size-[var(--font-ui-smaller)] italic text-[var(--text-faint)]">
 													{t('conflictResolver.blankLines', {
 														count: props.hunk.rightLines.length,
 													})}
@@ -693,9 +718,9 @@ function HunkSegmentView(props: {
 						<Show
 							when={props.hunk.baseLines !== undefined && props.baseExpanded}
 						>
-							<div class="ncr-base-box">
-								<div class="ncr-base-box-header">
-									<span class="ncr-card-label">
+							<div class=":uno: ncr-base-box border-t border-t-solid border-[var(--background-modifier-border)] bg-[var(--background-primary-alt)]">
+								<div class=":uno: flex items-center justify-between gap-2 px-2.5 py-1 border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+									<span class=":uno: text-[11px] font-semibold text-[var(--text-muted)]">
 										{t('conflictResolver.baseLabel')}
 									</span>
 									<button
@@ -707,11 +732,11 @@ function HunkSegmentView(props: {
 										{t('conflictResolver.useThis')}
 									</button>
 								</div>
-								<div class="ncr-base-box-body">
+								<div class=":uno: px-2.5 py-2">
 									<Show
 										when={(props.hunk.baseLines?.length ?? 0) > 0}
 										fallback={
-											<span class="ncr-empty-hint">
+											<span class=":uno: text-size-[var(--font-ui-smaller)] italic text-[var(--text-faint)]">
 												{t('conflictResolver.emptySide')}
 											</span>
 										}
@@ -724,8 +749,8 @@ function HunkSegmentView(props: {
 							</div>
 						</Show>
 
-						<div class="ncr-hunk-footer">
-							<div class="ncr-hunk-footer-left">
+						<div class=":uno: ncr-hunk-footer flex flex-wrap items-center justify-between gap-1.5 min-h-[30px] px-2 py-[3px] border-t border-t-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+							<div class=":uno: flex flex-wrap items-center gap-1">
 								<Show when={props.hunk.baseLines !== undefined}>
 									<button
 										type="button"
@@ -736,7 +761,7 @@ function HunkSegmentView(props: {
 									</button>
 								</Show>
 							</div>
-							<div class="ncr-hunk-footer-right">
+							<div class=":uno: flex flex-wrap items-center gap-1 ml-auto">
 								<button
 									type="button"
 									class="ncr-footer-btn"
@@ -803,14 +828,16 @@ function MediaVersionCard(props: {
 }) {
 	return (
 		<div
-			class={`ncr-media-card ncr-media-card--${props.side}${
+			class={`:uno: ncr-media-card ncr-media-card--${props.side}${
 				props.selected ? ' is-selected' : ''
-			}`}
+			} flex flex-col border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)] overflow-hidden`}
 		>
-			<div class="ncr-card-header">
-				<div class="ncr-card-meta">
+			<div class=":uno: ncr-card-header flex items-center justify-between gap-2 min-h-[30px] px-2.5 py-1 border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+				<div class=":uno: flex items-center gap-1.5 min-w-0">
 					<span class={`ncr-card-dot ncr-card-dot--${props.side}`} />
-					<span class="ncr-card-title">{props.title}</span>
+					<span class=":uno: text-size-[var(--font-ui-smaller)] font-semibold text-[var(--text-normal)] truncate">
+						{props.title}
+					</span>
 				</div>
 			</div>
 			<Show when={props.imageUrl}>
@@ -830,7 +857,7 @@ function MediaVersionCard(props: {
 				</div>
 			</Show>
 			<MetaRows meta={props.meta} dimensions={props.dimensions} />
-			<div class="ncr-media-card-footer">
+			<div class=":uno: px-2.5 py-2 border-t border-t-solid border-[var(--background-modifier-border)] bg-[var(--background-primary)]">
 				<button
 					type="button"
 					class={`ncr-media-keep-btn ncr-media-keep-btn--${props.side}`}
@@ -865,7 +892,7 @@ function ImageComparisonView(props: {
 	)
 
 	return (
-		<div class="ncr-binary-stage">
+		<div class=":uno: max-w-[960px] mx-auto flex flex-col gap-3">
 			<div class="ncr-image-grid">
 				<MediaVersionCard
 					side="left"
@@ -909,8 +936,8 @@ function OrphanImageView(props: {
 	)
 
 	return (
-		<div class="ncr-binary-stage">
-			<div class="ncr-media-card ncr-media-card--single">
+		<div class=":uno: max-w-[960px] mx-auto flex flex-col gap-3">
+			<div class=":uno: ncr-media-card max-w-[560px] flex flex-col border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)] overflow-hidden">
 				<div class="ncr-image-frame">
 					<img
 						src={props.detail.copyUrl}
@@ -1337,10 +1364,12 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 					class={listOpen() ? 'ncr-sidebar is-open' : 'ncr-sidebar'}
 					aria-hidden={isCompact() && !listOpen() ? 'true' : undefined}
 				>
-					<div class="ncr-sidebar-header">
-						<div class="ncr-sidebar-title">
+					<div class=":uno: ncr-sidebar-header shrink-0 flex items-center justify-between gap-2 h-10 pl-3 pr-2 border-b border-b-solid border-[var(--background-modifier-border)]">
+						<div class=":uno: flex items-center gap-1.5 font-semibold text-[var(--text-normal)]">
 							<span>{t('conflictResolver.title')}</span>
-							<span class="ncr-count-pill">{props.items.length}</span>
+							<span class=":uno: inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.25 rounded-full bg-[var(--background-modifier-hover)] text-[var(--text-muted)] text-[11px] font-medium tabular-nums">
+								{props.items.length}
+							</span>
 						</div>
 						<button
 							type="button"
@@ -1374,14 +1403,18 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 										closeList()
 									}}
 								>
-									<div class="ncr-list-item-main">
-										<span class="ncr-list-item-name">{item.displayName}</span>
+									<div class=":uno: flex items-center justify-between gap-1.5 min-w-0">
+										<span class=":uno: flex-auto min-w-0 truncate font-medium text-[var(--text-normal)]">
+											{item.displayName}
+										</span>
 										<span class={`ncr-badge ncr-badge--${item.badgeKind}`}>
 											{badgeLabel(item)}
 										</span>
 									</div>
 									<Show when={item.folderPath}>
-										<div class="ncr-list-item-path">{item.folderPath}</div>
+										<div class=":uno: text-[11px] text-[var(--text-faint)] truncate">
+											{item.folderPath}
+										</div>
 									</Show>
 								</button>
 							)}
@@ -1410,15 +1443,15 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 				/>
 			</Show>
 
-			<main class="ncr-workspace">
+			<main class=":uno: flex flex-col flex-auto min-w-0 min-h-0 overflow-hidden">
 				<Show
 					when={props.detail}
 					fallback={
-						<div class="ncr-empty-state">
+						<div class=":uno: ncr-empty-state flex-auto flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-[var(--text-muted)] text-center">
 							<Show when={isCompact() && hasItems()}>
 								<button
 									type="button"
-									class="ncr-back-btn"
+									class=":uno: inline-flex items-center gap-1.5"
 									onClick={() => setListOpen(true)}
 								>
 									<ObsidianIcon name="panel-left" />
@@ -1429,7 +1462,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 								name={hasItems() ? 'git-merge' : 'check-circle-2'}
 								class="ncr-empty-icon"
 							/>
-							<div class="ncr-empty-label">
+							<div class=":uno: font-medium">
 								{hasItems()
 									? t('conflictResolver.selectConflict')
 									: t('conflictResolver.empty')}
@@ -1437,7 +1470,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 							<Show when={!hasItems()}>
 								<button
 									type="button"
-									class="ncr-cmd-btn ncr-empty-refresh"
+									class=":uno: ncr-cmd-btn inline-flex items-center gap-1.5"
 									disabled={props.busy}
 									onClick={() => props.onRefresh()}
 								>
@@ -1457,9 +1490,9 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 						const pathParts = () => splitDisplayPath(detail().path)
 						return (
 							<>
-								<header class="ncr-detail-header">
-									<div class="ncr-command-bar">
-										<div class="ncr-detail-title-row">
+								<header class=":uno: shrink-0 flex flex-col border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-primary)]">
+									<div class=":uno: ncr-command-bar flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 min-h-10 px-3.5 py-1.25">
+										<div class=":uno: ncr-detail-title-row flex items-center gap-1.5 min-w-0 flex-[1_1_200px]">
 											<Show when={isCompact()}>
 												<button
 													type="button"
@@ -1472,13 +1505,16 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 													<ObsidianIcon name="panel-left" />
 												</button>
 											</Show>
-											<div class="ncr-detail-path" title={detail().path}>
+											<div
+												class=":uno: ncr-detail-path min-w-0 truncate select-text"
+												title={detail().path}
+											>
 												<Show when={pathParts().folder}>
-													<span class="ncr-detail-folder">
+													<span class=":uno: text-[var(--text-faint)]">
 														{pathParts().folder}
 													</span>
 												</Show>
-												<span class="ncr-detail-filename">
+												<span class=":uno: font-semibold text-[var(--text-normal)]">
 													{pathParts().name}
 												</span>
 											</div>
@@ -1501,7 +1537,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 											</Show>
 										</div>
 
-										<div class="ncr-detail-toolbar">
+										<div class=":uno: ncr-detail-toolbar flex flex-wrap items-center gap-2 ml-auto">
 											<Switch>
 												<Match when={detail().kind === 'text'}>
 													{(() => {
@@ -1512,15 +1548,15 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 															>
 														return (
 															<>
-																<div class="ncr-progress-group">
-																	<span class="ncr-progress-text">
+																<div class=":uno: ncr-progress-group inline-flex items-center gap-1 pl-2 pr-0.5 h-[26px] border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-s)] bg-[var(--background-secondary)]">
+																	<span class=":uno: text-size-[var(--font-ui-smaller)] font-medium text-[var(--text-muted)] tabular-nums">
 																		{t('conflictResolver.progress', {
 																			resolved: resolvedCount(),
 																			total: d().document.hunkCount,
 																		})}
 																	</span>
 																	<Show when={d().document.hunkCount > 0}>
-																		<div class="ncr-jump-group">
+																		<div class=":uno: inline-flex items-center">
 																			<button
 																				type="button"
 																				class="clickable-icon ncr-jump-btn"
@@ -1547,7 +1583,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 																	</Show>
 																</div>
 
-																<div class="ncr-toolbar-actions">
+																<div class=":uno: flex flex-wrap items-center gap-1.5">
 																	<Show
 																		when={d().source === 'copy'}
 																		fallback={
@@ -1611,7 +1647,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 												</Match>
 
 												<Match when={detail().kind === 'identical'}>
-													<div class="ncr-toolbar-actions">
+													<div class=":uno: flex flex-wrap items-center gap-1.5">
 														<button
 															type="button"
 															class="mod-cta ncr-cmd-btn"
@@ -1629,7 +1665,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 														detail().kind === 'binary'
 													}
 												>
-													<div class="ncr-toolbar-actions">
+													<div class=":uno: flex flex-wrap items-center gap-1.5">
 														<button
 															type="button"
 															class="mod-cta ncr-cmd-btn"
@@ -1648,7 +1684,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 														detail().kind === 'orphan-binary'
 													}
 												>
-													<div class="ncr-toolbar-actions">
+													<div class=":uno: flex flex-wrap items-center gap-1.5">
 														<button
 															type="button"
 															class="mod-warning ncr-cmd-btn"
@@ -1686,16 +1722,16 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 								<div class="ncr-detail-scroll">
 									<Switch>
 										<Match when={detail().kind === 'loading'}>
-											<div class="ncr-empty-state">
-												<div class="ncr-empty-label">
+											<div class=":uno: ncr-empty-state flex-auto flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-[var(--text-muted)] text-center">
+												<div class=":uno: font-medium">
 													{t('conflictResolver.loading')}
 												</div>
 											</div>
 										</Match>
 
 										<Match when={detail().kind === 'error'}>
-											<div class="ncr-empty-state">
-												<div class="ncr-empty-label">
+											<div class=":uno: ncr-empty-state flex-auto flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-[var(--text-muted)] text-center">
+												<div class=":uno: font-medium">
 													{(
 														detail() as Extract<
 															ConflictDetailState,
@@ -1706,8 +1742,8 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 											</div>
 										</Match>
 										<Match when={detail().kind === 'unverified-copy'}>
-											<div class="ncr-empty-state">
-												<div class="ncr-empty-label">
+											<div class=":uno: ncr-empty-state flex-auto flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-[var(--text-muted)] text-center">
+												<div class=":uno: font-medium">
 													{t('conflictResolver.unverifiedCopy')}
 												</div>
 											</div>
@@ -1721,7 +1757,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 														{ kind: 'text' }
 													>
 												return (
-													<div class="ncr-document">
+													<div class=":uno: flex flex-col gap-0.5">
 														<For each={d().document.segments}>
 															{(segment, index) => (
 																<Show
@@ -1853,25 +1889,25 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 														{ kind: 'identical' }
 													>
 												return (
-													<div class="ncr-binary-stage">
-														<div class="ncr-notice-card">
+													<div class=":uno: max-w-[960px] mx-auto flex flex-col gap-3">
+														<div class=":uno: flex items-center gap-2 px-3 py-2 border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)] text-[var(--text-normal)]">
 															<ObsidianIcon name="check-circle-2" />
 															<span>
 																{t('conflictResolver.identicalNotice')}
 															</span>
 														</div>
 														<div class="ncr-cards-grid">
-															<div class="ncr-media-card">
-																<div class="ncr-card-header">
-																	<span class="ncr-card-title">
+															<div class=":uno: ncr-media-card flex flex-col border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)] overflow-hidden">
+																<div class=":uno: ncr-card-header flex items-center justify-between gap-2 min-h-[30px] px-2.5 py-1 border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+																	<span class=":uno: text-size-[var(--font-ui-smaller)] font-semibold text-[var(--text-normal)] truncate">
 																		{t('conflictResolver.currentLabel')}
 																	</span>
 																</div>
 																<MetaRows meta={d().currentMeta} />
 															</div>
-															<div class="ncr-media-card">
-																<div class="ncr-card-header">
-																	<span class="ncr-card-title">
+															<div class=":uno: ncr-media-card flex flex-col border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)] overflow-hidden">
+																<div class=":uno: ncr-card-header flex items-center justify-between gap-2 min-h-[30px] px-2.5 py-1 border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+																	<span class=":uno: text-size-[var(--font-ui-smaller)] font-semibold text-[var(--text-normal)] truncate">
 																		{t('conflictResolver.copyLabel')}
 																	</span>
 																</div>
@@ -1905,7 +1941,7 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 														{ kind: 'binary' }
 													>
 												return (
-													<div class="ncr-binary-stage">
+													<div class=":uno: max-w-[960px] mx-auto flex flex-col gap-3">
 														<div class="ncr-image-grid">
 															<MediaVersionCard
 																side="left"
@@ -1939,11 +1975,13 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 														{ kind: 'orphan-text' }
 													>
 												return (
-													<div class="ncr-document">
-														<div class="ncr-orphan-meta">
+													<div class=":uno: flex flex-col gap-0.5">
+														<div class=":uno: ncr-orphan-meta border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)] overflow-hidden mb-2">
 															<MetaRows meta={d().copyMeta} />
 														</div>
-														<pre class="ncr-orphan-preview">{d().text}</pre>
+														<pre class=":uno: ncr-orphan-preview px-3 py-2.5 border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)]">
+															{d().text}
+														</pre>
 													</div>
 												)
 											})()}
@@ -1968,10 +2006,10 @@ export default function ConflictResolver(props: ConflictResolverProps) {
 														{ kind: 'orphan-binary' }
 													>
 												return (
-													<div class="ncr-binary-stage">
-														<div class="ncr-media-card ncr-media-card--single">
-															<div class="ncr-card-header">
-																<span class="ncr-card-title">
+													<div class=":uno: max-w-[960px] mx-auto flex flex-col gap-3">
+														<div class=":uno: ncr-media-card max-w-[560px] flex flex-col border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)] overflow-hidden">
+															<div class=":uno: ncr-card-header flex items-center justify-between gap-2 min-h-[30px] px-2.5 py-1 border-b border-b-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]">
+																<span class=":uno: text-size-[var(--font-ui-smaller)] font-semibold text-[var(--text-normal)] truncate">
 																	{t('conflictResolver.copyLabel')}
 																</span>
 															</div>

@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest'
+import { finalizeUnoCss } from './unocss.mjs'
+
+describe('finalizeUnoCss atomic compilation', () => {
+	it('deduplicates shared utilities into ns-u* atomic classes and preserves custom classes, variants, and template expressions', async () => {
+		const js = [
+			`const a = ':uno: custom-card flex items-center gap-2 p-2 px-4 hover:bg-[var(--background-modifier-hover)] [&_svg]:w-4'`,
+			`const b = ':uno: flex items-center gap-1'`,
+			'const c = `:uno: ns-badge ${active ? "is-active" : ""} text-xs`',
+			`const label = '示例 笔记 🌿'`,
+		].join('\n')
+
+		const result = await finalizeUnoCss({
+			js,
+			css: '@unocss;\n.custom-card{color:var(--text-normal)}',
+			prod: true,
+			cssPath: 'styles.css',
+		})
+
+		expect(result.js).not.toContain(':uno:')
+		expect(result.js).toContain('custom-card')
+		expect(result.js).toContain('ns-badge')
+		expect(result.js).toContain('${active ? "is-active" : ""}')
+		expect(result.js).toContain('示例 笔记 🌿')
+
+		// Every generated utility class is scoped under .ns-u* (no global .flex/.gap-2 leakage).
+		expect(result.css).not.toMatch(/\.(flex|items-center|gap-2|text-xs)[{,:]/)
+		// `display:flex` is emitted once across both components.
+		expect(result.css.match(/display:flex/g)).toHaveLength(1)
+		// Variant selectors are rewritten to the atomic class and retain pseudo/descendant selectors.
+		expect(result.css).toMatch(
+			/\.ns-u[a-z0-9]+:hover\{background-color:var\(--background-modifier-hover\)\}/,
+		)
+		expect(result.css).toMatch(/\.ns-u[a-z0-9]+ svg\{width:1rem\}/)
+		// Native UnoCSS cascade order stays intact: `p-2` precedes `px-4`.
+		expect(result.css.indexOf('padding:.5rem')).toBeLessThan(
+			result.css.indexOf('padding-left:1rem'),
+		)
+	})
+
+	it('deduplicates repeated icons and factors shared icon mask rules', async () => {
+		const js = [
+			`const one = ':uno: i-lucide-check size-4'`,
+			`const two = ':uno: i-lucide-check size-5'`,
+			`const three = ':uno: i-lucide-x size-4'`,
+		].join('\n')
+
+		const result = await finalizeUnoCss({
+			js,
+			css: '@unocss;',
+			prod: true,
+			cssPath: 'styles.css',
+		})
+
+		// Two unique icons => two SVG data URIs (check is not duplicated), one shared mask rule.
+		expect(result.css.match(/--un-icon:url\(/g)).toHaveLength(2)
+		expect(result.css.match(/(?<![a-z-])mask-size:100% 100%/g)).toHaveLength(1)
+	})
+})

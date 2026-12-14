@@ -34,18 +34,18 @@ export default function ScanIssueList(props: ScanIssueListProps) {
 
 	return (
 		<div
-			class="scan-issues-list"
+			class=":uno: scan-issues-list flex-[0_1_auto] min-h-0 overflow-y-auto overscroll-contain"
 			role="list"
 			ref={scrollEl}
 			style={{ '--scan-issues-content-height': `${totalSize()}px` }}
 		>
-			<div class="scan-issues-spacer" style={{ height: `${totalSize()}px` }}>
+			<div class=":uno: relative w-full" style={{ height: `${totalSize()}px` }}>
 				<For each={rows()}>
 					{(row) => {
 						const item = () => props.items[row.index]
 						return (
 							<div
-								class="scan-issues-row"
+								class=":uno: absolute top-0 left-0 w-full pb-2"
 								role="listitem"
 								aria-posinset={row.index + 1}
 								aria-setsize={props.items.length}
@@ -53,11 +53,15 @@ export default function ScanIssueList(props: ScanIssueListProps) {
 								ref={measure}
 								style={{ transform: `translateY(${row.start}px)` }}
 							>
-								<div class="scan-issues-item">
-									<div class="scan-issues-body">
-										<div class="scan-issues-path">{item()?.path}</div>
-										<div class="scan-issues-detail">
-											<span class="scan-issues-step">{item()?.step}</span>
+								<div class=":uno: scan-issues-item flex items-center justify-between gap-3 px-3 py-2 border border-solid border-[var(--background-modifier-border)] border-l-[3px] border-l-[var(--text-warning)] rounded-[var(--radius-s)] bg-[var(--background-secondary)]">
+									<div class=":uno: scan-issues-body flex-auto min-w-0">
+										<div class=":uno: text-[var(--text-normal)] font-medium break-words select-text">
+											{item()?.path}
+										</div>
+										<div class=":uno: flex flex-wrap gap-x-2 gap-y-1 mt-1 text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] break-words select-text">
+											<span class=":uno: px-2 rounded-[var(--radius-s)] bg-[var(--background-modifier-hover)] text-[var(--text-normal)]">
+												{item()?.step}
+											</span>
 											<span class="scan-issues-cause">{item()?.cause}</span>
 										</div>
 									</div>

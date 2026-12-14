@@ -268,9 +268,11 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 		const { contentEl } = this
 		contentEl.empty()
-		const container = contentEl.createDiv({ cls: 'nutstore-llm-usage' })
+		const container = contentEl.createDiv({
+			cls: ':uno: flex flex-col w-full h-full min-w-0 min-h-0 gap-3.5',
+		})
 		const tabList = container.createDiv({
-			cls: 'nutstore-llm-gateway__tabs',
+			cls: ':uno: flex shrink-0 gap-1 border-b border-b-solid border-[var(--background-modifier-border)]',
 		})
 		tabList.setAttribute('role', 'tablist')
 		this.titleEl.id ||= createId('accessible-label')
@@ -278,7 +280,9 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		this.renderTab(tabList, 'usage', 'usage')
 		this.renderTab(tabList, 'models', 'models')
 
-		const panel = container.createDiv({ cls: 'nutstore-llm-gateway__panel' })
+		const panel = container.createDiv({
+			cls: ':uno: flex flex-1 flex-col min-w-0 min-h-0 gap-3.5 overflow-y-auto overscroll-contain',
+		})
 		panel.setAttribute('role', 'tabpanel')
 		panel.setAttribute('id', GATEWAY_PANEL_ID)
 		panel.setAttribute(
@@ -319,7 +323,9 @@ export default class NutstoreLlmGatewayModal extends Modal {
 
 	private renderModels(parent: HTMLElement) {
 		const models = this.getCurrentModels()
-		const toolbar = parent.createDiv({ cls: 'nutstore-llm-models__toolbar' })
+		const toolbar = parent.createDiv({
+			cls: ':uno: flex items-start justify-between gap-3',
+		})
 		this.renderPanelHeading(
 			toolbar,
 			i18n.t('settings.ai.nutstoreLlmGateway.models.available'),
@@ -327,7 +333,9 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			'settings.ai.nutstoreLlmGateway.models.updatedAt',
 			models.length,
 		)
-		const actions = toolbar.createDiv({ cls: 'nutstore-llm-usage__actions' })
+		const actions = toolbar.createDiv({
+			cls: ':uno: flex flex-wrap justify-end gap-1.5',
+		})
 		const refreshButton = new ButtonComponent(actions)
 			.setButtonText(this.getModelRefreshButtonText())
 			.setIcon(this.getRefreshIcon(this.modelRefreshStatus, 'refresh-cw'))
@@ -338,7 +346,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		if (this.modelRefreshError) {
 			parent
 				.createDiv({
-					cls: 'nutstore-llm-usage__inline-error',
+					cls: ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]',
 					text: this.modelRefreshError,
 				})
 				.setAttribute('role', 'alert')
@@ -349,12 +357,14 @@ export default class NutstoreLlmGatewayModal extends Modal {
 
 		if (!models.length) {
 			parent.createDiv({
-				cls: 'nutstore-llm-usage__state',
+				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.models.empty'),
 			})
 			return
 		}
-		const grid = parent.createDiv({ cls: 'nutstore-llm-models__grid' })
+		const grid = parent.createDiv({
+			cls: ':uno: grid grid-cols-1 gap-2 content-start',
+		})
 		grid.setAttribute('role', 'list')
 		for (const model of models) {
 			this.renderModelCard(grid, model)
@@ -362,23 +372,27 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private renderModelCard(parent: HTMLElement, model: ModelSummary) {
-		const card = parent.createDiv({ cls: 'nutstore-llm-models__card' })
+		const card = parent.createDiv({
+			cls: ':uno: nutstore-llm-models__card flex min-w-0 items-center justify-between gap-4 px-3.5 py-2.5 border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)]',
+		})
 		card.setAttribute('role', 'listitem')
 
-		const identity = card.createDiv({ cls: 'nutstore-llm-models__identity' })
+		const identity = card.createDiv({
+			cls: ':uno: flex min-w-0 flex-auto flex-col gap-0.5',
+		})
 		identity.createDiv({
-			cls: 'nutstore-llm-models__name',
+			cls: ':uno: min-w-0 text-size-[var(--font-ui-medium)] font-semibold leading-[1.35] break-words',
 			text: model.name,
 		})
 		identity
 			.createEl('code', {
-				cls: 'nutstore-llm-models__id',
+				cls: ':uno: nutstore-llm-models__id min-w-0 text-[var(--text-muted)] font-mono text-size-[var(--font-ui-smaller)] leading-[1.35] break-words',
 				text: model.id,
 			})
 			.setAttribute('title', model.id)
 
 		const modalities = card.createDiv({
-			cls: 'nutstore-llm-models__modalities',
+			cls: ':uno: nutstore-llm-models__modalities flex min-w-0 flex-[0_1_auto] flex-wrap items-center justify-end gap-1.5 max-w-[60%]',
 		})
 		modalities.setAttribute(
 			'aria-label',
@@ -386,7 +400,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		)
 		if (!model.inputModalities.length) {
 			modalities.createSpan({
-				cls: 'nutstore-llm-models__modality-empty',
+				cls: ':uno: text-[var(--text-faint)]',
 				text: '—',
 			})
 			return
@@ -396,10 +410,10 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		for (let index = model.inputModalities.length - 1; index >= 0; index--) {
 			const modality = model.inputModalities[index]
 			const chip = modalities.createSpan({
-				cls: `nutstore-llm-models__modality nutstore-llm-models__modality--${modality}`,
+				cls: `:uno: nutstore-llm-models__modality nutstore-llm-models__modality--${modality} inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-size-[var(--font-ui-smaller)] leading-[1.5] whitespace-nowrap`,
 			})
 			const icon = chip.createSpan({
-				cls: 'nutstore-llm-models__modality-icon',
+				cls: ':uno: inline-flex text-inherit [&_svg]:w-[0.8rem] [&_svg]:h-[0.8rem]',
 			})
 			icon.setAttribute('aria-hidden', 'true')
 			setIcon(icon, INPUT_MODALITY_ICONS[modality])
@@ -462,24 +476,28 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private renderModelDiff(parent: HTMLElement, diff: ModelListDiff) {
-		const section = parent.createDiv({ cls: 'nutstore-llm-models__changes' })
+		const section = parent.createDiv({
+			cls: ':uno: overflow-hidden border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)]',
+		})
 		const heading = section.createDiv({
-			cls: 'nutstore-llm-models__changes-heading',
+			cls: ':uno: flex items-center justify-between gap-3 px-3 py-2 bg-[var(--background-secondary)]',
 		})
 		heading.createDiv({
-			cls: 'nutstore-llm-usage__section-title',
+			cls: ':uno: m-0 text-size-[var(--font-ui-small)] font-semibold',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.models.changes'),
 		})
 		heading.createDiv({
-			cls: 'nutstore-llm-models__change-counts',
+			cls: ':uno: text-[var(--text-muted)] font-mono text-size-[var(--font-ui-small)]',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.models.diffSummary', {
 				added: diff.added.length,
 				removed: diff.removed.length,
 			}),
 		})
-		const hunk = section.createDiv({ cls: 'nutstore-llm-models__hunk' })
+		const hunk = section.createDiv({
+			cls: ':uno: overflow-hidden font-mono text-size-[var(--font-ui-small)] leading-[1.6]',
+		})
 		hunk.createDiv({
-			cls: 'nutstore-llm-models__hunk-header',
+			cls: ':uno: px-3 py-1 bg-[var(--background-secondary-alt)] text-[var(--text-muted)]',
 			text: `@@ -${diff.beforeCount} +${diff.afterCount} @@`,
 		})
 		for (const model of diff.removed) {
@@ -496,14 +514,14 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		model: ModelSummary,
 	) {
 		const line = parent.createDiv({
-			cls: `nutstore-llm-models__diff-line nutstore-llm-models__diff-line--${kind}`,
+			cls: `:uno: nutstore-llm-models__diff-line--${kind} grid grid-cols-[2rem_minmax(0,1fr)] gap-1 px-3 py-0.5`,
 		})
 		line.createSpan({
-			cls: 'nutstore-llm-models__diff-marker',
+			cls: ':uno: nutstore-llm-models__diff-marker text-center',
 			text: kind === 'add' ? '+' : '−',
 		})
 		line.createSpan({
-			cls: 'nutstore-llm-models__diff-label',
+			cls: ':uno: min-w-0 break-words',
 			text: modelLabel(model),
 		})
 	}
@@ -517,12 +535,19 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			| 'settings.ai.nutstoreLlmGateway.models.updatedAt',
 		count?: number,
 	) {
-		const heading = toolbar.createDiv({ cls: 'nutstore-llm-panel__heading' })
-		const titleRow = heading.createDiv({ cls: 'nutstore-llm-panel__title-row' })
-		titleRow.createDiv({ cls: 'nutstore-llm-panel__title', text: title })
+		const heading = toolbar.createDiv({
+			cls: ':uno: flex flex-1 flex-col items-start min-w-0 gap-0.5',
+		})
+		const titleRow = heading.createDiv({
+			cls: ':uno: flex min-w-0 items-center gap-2',
+		})
+		titleRow.createDiv({
+			cls: ':uno: text-size-[var(--font-ui-medium)] font-semibold',
+			text: title,
+		})
 		if (count !== undefined) {
 			titleRow.createDiv({
-				cls: 'nutstore-llm-panel__count',
+				cls: ':uno: px-1.5 rounded-full bg-[var(--background-modifier-hover)] text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] font-medium leading-[1.6]',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.models.count', {
 					count,
 				}),
@@ -530,7 +555,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 		if (updatedAt) {
 			heading.createDiv({
-				cls: 'nutstore-llm-panel__updated-at',
+				cls: ':uno: min-w-0 text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
 				text: i18n.t(updatedAtKey, {
 					time: new Date(updatedAt).toLocaleTimeString(),
 				}),
@@ -539,14 +564,18 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private renderUsage(parent: HTMLElement) {
-		const toolbar = parent.createDiv({ cls: 'nutstore-llm-usage__toolbar' })
+		const toolbar = parent.createDiv({
+			cls: ':uno: flex items-start justify-between gap-3',
+		})
 		this.renderPanelHeading(
 			toolbar,
 			i18n.t('settings.ai.nutstoreLlmGateway.usage.overviewTitle'),
 			this.usageUpdatedAt,
 			'settings.ai.nutstoreLlmGateway.usage.updatedAt',
 		)
-		const actions = toolbar.createDiv({ cls: 'nutstore-llm-usage__actions' })
+		const actions = toolbar.createDiv({
+			cls: ':uno: flex flex-wrap justify-end gap-1.5',
+		})
 		const refreshButton = new ButtonComponent(actions)
 			.setButtonText(this.getUsageRefreshButtonText())
 			.setIcon(this.getRefreshIcon(this.usageRefreshStatus, 'refresh-cw'))
@@ -557,7 +586,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		if (this.usageError && !this.usage) {
 			parent
 				.createDiv({
-					cls: 'nutstore-llm-usage__state nutstore-llm-usage__state--error',
+					cls: ':uno: p-4 text-[var(--text-error)] text-center',
 					text: this.usageError,
 				})
 				.setAttribute('role', 'alert')
@@ -565,7 +594,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 		if (!this.usage && this.usageLoading) {
 			parent.createDiv({
-				cls: 'nutstore-llm-usage__state',
+				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.loading'),
 			})
 			return
@@ -576,7 +605,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		if (this.usageError) {
 			parent
 				.createDiv({
-					cls: 'nutstore-llm-usage__inline-error',
+					cls: ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]',
 					text: this.usageError,
 				})
 				.setAttribute('role', 'alert')
@@ -598,27 +627,31 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			(topupPackages?.length ?? 0) > 0
 		if (!hasUsage) {
 			parent.createDiv({
-				cls: 'nutstore-llm-usage__state',
+				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.empty'),
 			})
 			return
 		}
 
-		const overview = parent.createDiv({ cls: 'nutstore-llm-usage__overview' })
+		const overview = parent.createDiv({
+			cls: ':uno: overflow-hidden border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)]',
+		})
 		if (hasAvailableCredit) {
 			const summary = overview.createDiv({
-				cls: 'nutstore-llm-usage__summary',
+				cls: ':uno: nutstore-llm-usage__summary flex items-center justify-between gap-3 px-4 py-3',
 			})
 			summary.createDiv({
-				cls: 'nutstore-llm-usage__summary-label',
+				cls: ':uno: font-semibold',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.availableCredit'),
 			})
 			summary.createDiv({
-				cls: 'nutstore-llm-usage__summary-value',
+				cls: ':uno: text-[var(--interactive-accent)] text-size-[var(--font-ui-large)] font-bold',
 				text: formatNumber(this.usage.available_credit!),
 			})
 		}
-		const details = overview.createDiv({ cls: 'nutstore-llm-usage__details' })
+		const details = overview.createDiv({
+			cls: ':uno: nutstore-llm-usage__details flex flex-col',
+		})
 		if (this.usage.unbilled_requests) {
 			const section = this.createSection(
 				details,
@@ -646,9 +679,11 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private createSection(parent: HTMLElement, title: string) {
-		const section = parent.createDiv({ cls: 'nutstore-llm-usage__section' })
+		const section = parent.createDiv({
+			cls: ':uno: flex flex-col gap-1 px-4 py-2.5 border-b border-b-solid border-[var(--background-modifier-border)] last:border-b-0',
+		})
 		section.createDiv({
-			cls: 'nutstore-llm-usage__section-title',
+			cls: ':uno: m-0 text-size-[var(--font-ui-small)] font-semibold',
 			text: title,
 		})
 		return section
@@ -662,25 +697,29 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			window.remaining_percentage,
 			window.limit,
 		)
-		const card = parent.createDiv({ cls: 'nutstore-llm-usage__card' })
+		const card = parent.createDiv({
+			cls: ':uno: nutstore-llm-usage__card flex flex-col gap-1.5 pt-0.5 pb-1.5',
+		})
 		this.renderProgress(card, usedPercent)
-		const metrics = card.createDiv({ cls: 'nutstore-llm-usage__metrics' })
+		const metrics = card.createDiv({
+			cls: ':uno: flex flex-wrap items-center justify-between gap-3',
+		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__amount',
+			cls: ':uno: text-size-[var(--font-ui-small)] font-medium',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.requestCount', {
 				used: formatNumber(window.used),
 				total: formatNumber(window.limit),
 			}),
 		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__percentage',
+			cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.usedPercent', {
 				percent: usedPercent,
 			}),
 		})
 		if (window.next_reset_at) {
 			card.createDiv({
-				cls: 'nutstore-llm-usage__detail',
+				cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.35]',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.resetsAt', {
 					time: formatDate(window.next_reset_at),
 				}),
@@ -712,25 +751,29 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			creditPackage.remaining_percentage,
 			creditPackage.total_credit,
 		)
-		const card = parent.createDiv({ cls: 'nutstore-llm-usage__card' })
+		const card = parent.createDiv({
+			cls: ':uno: nutstore-llm-usage__card flex flex-col gap-1.5 pt-0.5 pb-1.5',
+		})
 		this.renderProgress(card, usedPercent)
-		const metrics = card.createDiv({ cls: 'nutstore-llm-usage__metrics' })
+		const metrics = card.createDiv({
+			cls: ':uno: flex flex-wrap items-center justify-between gap-3',
+		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__amount',
+			cls: ':uno: text-size-[var(--font-ui-small)] font-medium',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.creditAmount', {
 				used: formatNumber(creditPackage.used_credit),
 				total: formatNumber(creditPackage.total_credit),
 			}),
 		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__percentage',
+			cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.usedPercent', {
 				percent: usedPercent,
 			}),
 		})
 		if (creditPackage.expires_at) {
 			card.createDiv({
-				cls: 'nutstore-llm-usage__detail',
+				cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.35]',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.expiresAt', {
 					time: formatDate(creditPackage.expires_at),
 				}),
@@ -740,7 +783,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 
 	private renderProgress(parent: HTMLElement, percent: number) {
 		const bar = parent.createDiv({
-			cls: 'nutstore-llm-usage__bar',
+			cls: ':uno: relative h-[0.55rem] overflow-hidden rounded-full bg-[var(--background-primary)]',
 		})
 		bar.setAttribute('role', 'progressbar')
 		bar.setAttribute('aria-valuemin', '0')
@@ -754,7 +797,9 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			}),
 		)
 		bar.setAttribute('aria-labelledby', label.id)
-		const fill = bar.createDiv({ cls: 'nutstore-llm-usage__bar-fill' })
+		const fill = bar.createDiv({
+			cls: ':uno: absolute inset-y-0 left-0 rounded-[inherit] bg-[var(--interactive-accent)] transition-[width] duration-250 ease',
+		})
 		fill.style.width = `${percent}%`
 	}
 

@@ -182,14 +182,22 @@ export default class AppView extends ItemView {
 			this.signature = signature
 			this.clearRuntime()
 			const placeholder = this.output.createDiv({
-				cls: 'ns-workspace-placeholder',
+				cls: ':uno: ns-workspace-placeholder flex flex-col items-center justify-center gap-3.5 box-border h-full min-h-[220px] max-w-[400px] mx-auto px-6 py-8 text-center break-words',
 			})
 			setIcon(
-				placeholder.createDiv({ cls: 'ns-workspace-placeholder-icon' }),
+				placeholder.createDiv({
+					cls: ':uno: ns-workspace-placeholder-icon flex items-center justify-center w-14 h-14 rounded-[var(--radius-xl)] [&_svg]:w-[26px] [&_svg]:h-[26px]',
+				}),
 				'blocks',
 			)
-			placeholder.createEl('h2', { text: loaded.manifest.title })
-			placeholder.createEl('p', { text: i18n.t('apps.describeApp') })
+			placeholder.createEl('h2', {
+				cls: ':uno: mt-1 mb-0 text-[var(--text-normal)] text-size-[var(--font-ui-medium)] font-semibold',
+				text: loaded.manifest.title,
+			})
+			placeholder.createEl('p', {
+				cls: ':uno: m-0 text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.7]',
+				text: i18n.t('apps.describeApp'),
+			})
 			return
 		}
 		void (async () => {
