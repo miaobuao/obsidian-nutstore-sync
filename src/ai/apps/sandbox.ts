@@ -122,8 +122,12 @@ export function bootstrap(
 
 	const summarizeRpcArgs = (method: string, args: unknown[]) => {
 		if (method.indexOf('fs.') === 0) {
+			const maxPaths =
+				method === 'fs.mv' || method === 'fs.cp' || method === 'fs.resolvePath'
+					? 2
+					: 1
 			const paths: string[] = []
-			for (let i = 0; i < args.length && paths.length < 2; i++) {
+			for (let i = 0; i < args.length && i < maxPaths; i++) {
 				if (typeof args[i] === 'string')
 					paths.push(truncate(args[i] as string, 100))
 			}
@@ -673,5 +677,12 @@ export function bootstrap(
 		}
 	}
 	sanitize(parsed)
-	document.body.replaceChildren(...Array.from(parsed.body.childNodes))
+	while (document.body.firstChild) {
+		document.body.removeChild(document.body.firstChild)
+	}
+	const fragment = document.createDocumentFragment()
+	for (const node of Array.from(parsed.body.childNodes)) {
+		fragment.appendChild(document.adoptNode(node))
+	}
+	document.body.appendChild(fragment)
 }

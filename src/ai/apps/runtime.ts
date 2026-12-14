@@ -179,11 +179,26 @@ interface TextEdit {
 	text: string
 }
 
-function replaceClosingScriptSlash(slice: string, slash: string) {
-	return slice.replace(
-		/<\/script/gi,
-		(match) => `${match[0]}${slash}${match.slice(2)}`,
-	)
+function hasScriptHazard(source: string): boolean {
+	return /<\/script/i.test(source) || source.includes('<!--')
+}
+
+function replaceScriptHazardsInLiteral(slice: string): string {
+	return slice
+		.replace(/<\/script/gi, (match) => `${match[0]}\\x2f${match.slice(2)}`)
+		.replace(/<!--/g, '<\\x21--')
+}
+
+function replaceScriptHazardsInTaggedTemplate(slice: string): string {
+	return slice
+		.replace(/<\/script/gi, (match) => `${match[0]}\${'/'}${match.slice(2)}`)
+		.replace(/<!--/g, "<${'!'}--")
+}
+
+function replaceFallbackScriptHazards(slice: string): string {
+	return slice
+		.replace(/<\/script/gi, (match) => `${match[0]}\\/${match.slice(2)}`)
+		.replace(/<!--/g, '<\\!--')
 }
 
 function collectClosingScriptEdits(
@@ -210,11 +225,11 @@ function collectClosingScriptEdits(
 		const start = rec.start as number
 		const end = rec.end as number
 		const slice = source.slice(start, end)
-		if (/<\/script/i.test(slice)) {
+		if (hasScriptHazard(slice)) {
 			edits.push({
 				start,
 				end,
-				text: replaceClosingScriptSlash(slice, '\\x2f'),
+				text: replaceScriptHazardsInLiteral(slice),
 			})
 		}
 		return
@@ -224,28 +239,45 @@ function collectClosingScriptEdits(
 		const start = rec.start as number
 		const end = rec.end as number
 		const slice = source.slice(start, end)
-		if (/<\/script/i.test(slice)) {
+		if (hasScriptHazard(slice)) {
 			edits.push({
 				start,
 				end,
-				text: replaceClosingScriptSlash(
-					slice,
-					inTaggedTemplate ? "${'/'}" : '\\x2f',
-				),
+				text: inTaggedTemplate
+					? replaceScriptHazardsInTaggedTemplate(slice)
+					: replaceScriptHazardsInLiteral(slice),
 			})
 		}
 		return
 	}
 
-	if (rec.type === 'BinaryExpression' && rec.operator === '<') {
-		const right = rec.right as { start?: number; regex?: unknown } | undefined
+	if (
+		rec.type === 'BinaryExpression' &&
+		(rec.operator === '<' || rec.operator === '<<')
+	) {
+		const right = rec.right as
+			| {
+					type?: string
+					operator?: string
+					start?: number
+					regex?: unknown
+			  }
+			| undefined
 		if (
-			right?.regex &&
+			right &&
 			typeof right.start === 'number' &&
-			source[right.start - 1] === '<' &&
-			source.slice(right.start, right.start + 7).toLowerCase() === '/script'
+			source[right.start - 1] === '<'
 		) {
-			edits.push({ start: right.start, end: right.start, text: ' ' })
+			const isScriptRegex =
+				Boolean(right.regex) &&
+				source.slice(right.start, right.start + 7).toLowerCase() === '/script'
+			const isHtmlCommentLike =
+				right.type === 'UnaryExpression' &&
+				right.operator === '!' &&
+				source.slice(right.start, right.start + 3) === '!--'
+			if (isScriptRegex || isHtmlCommentLike) {
+				edits.push({ start: right.start, end: right.start, text: ' ' })
+			}
 		}
 	}
 
@@ -279,12 +311,12 @@ function collectClosingScriptEdits(
 }
 
 /**
- * Neutralize `</script` sequences in App JavaScript so an inline `<script>`
- * element cannot be closed prematurely by the HTML parser, without altering
- * string, template, regex, or operator semantics.
+ * Neutralize `</script` and `<!--` sequences in App JavaScript so an inline
+ * `<script>` element cannot be closed prematurely or shifted to HTML escaped
+ * script state, without altering string, template, regex, or operator semantics.
  */
 export function escapeClosingScriptTags(source: string): string {
-	if (!/<\/script/i.test(source)) return source
+	if (!hasScriptHazard(source)) return source
 
 	const comments: Comment[] = []
 	try {
@@ -298,16 +330,16 @@ export function escapeClosingScriptTags(source: string): string {
 		const edits: TextEdit[] = []
 		for (const comment of comments) {
 			const slice = source.slice(comment.start, comment.end)
-			if (/<\/script/i.test(slice)) {
+			if (hasScriptHazard(slice)) {
 				edits.push({
 					start: comment.start,
 					end: comment.end,
-					text: replaceClosingScriptSlash(slice, '\\/'),
+					text: replaceFallbackScriptHazards(slice),
 				})
 			}
 		}
 		collectClosingScriptEdits(program, false, edits, source)
-		if (edits.length === 0) return replaceClosingScriptSlash(source, '\\/')
+		if (edits.length === 0) return replaceFallbackScriptHazards(source)
 
 		edits.sort((a, b) => a.start - b.start || a.end - b.end)
 		const out: string[] = []
@@ -319,11 +351,11 @@ export function escapeClosingScriptTags(source: string): string {
 		}
 		out.push(source.slice(cursor))
 		const transformed = out.join('')
-		return /<\/script/i.test(transformed)
-			? replaceClosingScriptSlash(transformed, '\\/')
+		return hasScriptHazard(transformed)
+			? replaceFallbackScriptHazards(transformed)
 			: transformed
 	} catch {
-		return replaceClosingScriptSlash(source, '\\/')
+		return replaceFallbackScriptHazards(source)
 	}
 }
 

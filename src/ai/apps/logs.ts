@@ -9,14 +9,19 @@ import {
 	appIdSchema,
 } from './paths'
 import type { AppLifecycleQueue } from './lifecycle'
+import type {
+	AppBreadcrumb,
+	AppDiagnosticContext,
+	AppDiagnosticFrame,
+	AppDiagnosticPhase,
+	AppLogEvent,
+	AppLogLevel,
+	AppLogSource,
+} from './diagnostics'
 import {
 	APP_DIAGNOSTIC_PHASES,
 	APP_LOG_LEVELS,
 	APP_LOG_SOURCES,
-	type AppDiagnosticPhase,
-	type AppLogEvent,
-	type AppLogLevel,
-	type AppLogSource,
 } from './diagnostics'
 
 export type {
@@ -42,6 +47,13 @@ export const APP_LOG_HIGH_WATERMARK_BYTES = 2 * 1024 * 1024
 export const APP_LOG_LOW_WATERMARK_BYTES = 512 * 1024
 /** Maximum UTF-8 byte size for a single large text field (`message`, `stack`, `filename`). */
 export const APP_LOG_MAX_FIELD_BYTES = 64 * 1024
+const MAX_SHORT_META_BYTES = 512
+const MAX_CONTEXT_DETAIL_BYTES = 2048
+const MAX_FRAMES = 25
+const MAX_CAUSES = 5
+const MAX_BREADCRUMBS = 20
+const MAX_BREADCRUMB_DATA_BYTES = 2048
+const MAX_PENDING_LINES_PER_APP = 500
 
 export interface AppLogRetentionLimits {
 	readonly highWatermarkBytes: number
@@ -213,10 +225,221 @@ function validPhase(value: unknown): value is AppDiagnosticPhase {
 	return (APP_DIAGNOSTIC_PHASES as readonly string[]).includes(value as string)
 }
 
+function normalizeFrames(
+	frames: readonly AppDiagnosticFrame[] | undefined,
+	maxFieldBytes: number,
+): AppDiagnosticFrame[] | undefined {
+	if (!frames?.length) return undefined
+	const lineBudget = Math.min(maxFieldBytes, 1024)
+	return frames.slice(0, MAX_FRAMES).map((frame) => ({
+		...(frame.function
+			? {
+					function: truncateFieldByBytes(
+						String(frame.function),
+						MAX_SHORT_META_BYTES,
+					),
+				}
+			: {}),
+		filename: truncateFieldByBytes(String(frame.filename), maxFieldBytes),
+		...(positiveInteger(frame.line) !== undefined
+			? { line: positiveInteger(frame.line) }
+			: {}),
+		...(positiveInteger(frame.column) !== undefined
+			? { column: positiveInteger(frame.column) }
+			: {}),
+		...(frame.inApp ? { inApp: true } : {}),
+		...(frame.raw
+			? { raw: truncateFieldByBytes(String(frame.raw), lineBudget) }
+			: {}),
+		...(frame.context
+			? {
+					context: {
+						startLine: frame.context.startLine,
+						highlightLine: frame.context.highlightLine,
+						lines: frame.context.lines
+							.slice(0, 11)
+							.map((line) => truncateFieldByBytes(String(line), lineBudget)),
+					},
+				}
+			: {}),
+	}))
+}
+
+function normalizeBreadcrumbData(
+	data: Record<string, unknown> | undefined,
+	maxBytes: number,
+): Record<string, unknown> | undefined {
+	if (!data) return undefined
+	try {
+		const raw = JSON.stringify(data)
+		if (raw === undefined) return undefined
+		const bytes = utf8ByteLength(raw)
+		if (bytes <= maxBytes) return data
+		return { truncated: true, originalBytes: bytes }
+	} catch {
+		return { truncated: true }
+	}
+}
+
+function normalizeBreadcrumbs(
+	breadcrumbs: readonly AppBreadcrumb[] | undefined,
+	maxFieldBytes: number,
+): AppBreadcrumb[] | undefined {
+	if (!breadcrumbs?.length) return undefined
+	const msgBudget = Math.min(maxFieldBytes, MAX_CONTEXT_DETAIL_BYTES)
+	const dataBudget = Math.min(maxFieldBytes, MAX_BREADCRUMB_DATA_BYTES)
+	return breadcrumbs.slice(-MAX_BREADCRUMBS).map((crumb) => ({
+		timestamp: Number.isFinite(crumb.timestamp) ? crumb.timestamp : 0,
+		category: crumb.category,
+		...(crumb.level && validLevel(crumb.level) ? { level: crumb.level } : {}),
+		message: truncateFieldByBytes(
+			String(crumb.message || '(empty breadcrumb)'),
+			msgBudget,
+		),
+		...(normalizeBreadcrumbData(crumb.data, dataBudget)
+			? { data: normalizeBreadcrumbData(crumb.data, dataBudget) }
+			: {}),
+	}))
+}
+
+function normalizeContext(
+	context: AppDiagnosticContext | undefined,
+	maxFieldBytes: number,
+): AppDiagnosticContext | undefined {
+	if (!context) return undefined
+	const detailBudget = Math.min(maxFieldBytes, MAX_CONTEXT_DETAIL_BYTES)
+	const shortBudget = Math.min(maxFieldBytes, MAX_SHORT_META_BYTES)
+	const out: AppDiagnosticContext = {}
+	if (context.viewport) out.viewport = context.viewport
+	if (context.colorScheme) out.colorScheme = context.colorScheme
+	if (context.webview) {
+		out.webview = truncateFieldByBytes(String(context.webview), shortBudget)
+	}
+	if (context.csp) {
+		out.csp = {
+			...(context.csp.violatedDirective
+				? {
+						violatedDirective: truncateFieldByBytes(
+							String(context.csp.violatedDirective),
+							shortBudget,
+						),
+					}
+				: {}),
+			...(context.csp.effectiveDirective
+				? {
+						effectiveDirective: truncateFieldByBytes(
+							String(context.csp.effectiveDirective),
+							shortBudget,
+						),
+					}
+				: {}),
+			...(context.csp.blockedURI
+				? {
+						blockedURI: truncateFieldByBytes(
+							String(context.csp.blockedURI),
+							detailBudget,
+						),
+					}
+				: {}),
+			...(context.csp.disposition
+				? {
+						disposition: truncateFieldByBytes(
+							String(context.csp.disposition),
+							shortBudget,
+						),
+					}
+				: {}),
+			...(context.csp.sourceFile
+				? {
+						sourceFile: truncateFieldByBytes(
+							String(context.csp.sourceFile),
+							detailBudget,
+						),
+					}
+				: {}),
+			...(context.csp.line !== undefined ? { line: context.csp.line } : {}),
+			...(context.csp.column !== undefined
+				? { column: context.csp.column }
+				: {}),
+			...(context.csp.sample
+				? {
+						sample: truncateFieldByBytes(
+							String(context.csp.sample),
+							detailBudget,
+						),
+					}
+				: {}),
+		}
+	}
+	if (context.rpc) {
+		out.rpc = {
+			method: truncateFieldByBytes(String(context.rpc.method), shortBudget),
+			...(context.rpc.argsSummary
+				? {
+						argsSummary: truncateFieldByBytes(
+							String(context.rpc.argsSummary),
+							detailBudget,
+						),
+					}
+				: {}),
+			...(context.rpc.durationMs !== undefined
+				? { durationMs: context.rpc.durationMs }
+				: {}),
+			...(context.rpc.code
+				? {
+						code: truncateFieldByBytes(String(context.rpc.code), shortBudget),
+					}
+				: {}),
+			...(context.rpc.detail
+				? {
+						detail: truncateFieldByBytes(
+							String(context.rpc.detail),
+							detailBudget,
+						),
+					}
+				: {}),
+			...(context.rpc.toolName
+				? {
+						toolName: truncateFieldByBytes(
+							String(context.rpc.toolName),
+							shortBudget,
+						),
+					}
+				: {}),
+		}
+	}
+	if (context.resource) {
+		out.resource = {
+			tagName: truncateFieldByBytes(
+				String(context.resource.tagName),
+				shortBudget,
+			),
+			...(context.resource.selector
+				? {
+						selector: truncateFieldByBytes(
+							String(context.resource.selector),
+							detailBudget,
+						),
+					}
+				: {}),
+			...(context.resource.url
+				? {
+						url: truncateFieldByBytes(
+							String(context.resource.url),
+							detailBudget,
+						),
+					}
+				: {}),
+		}
+	}
+	return out
+}
+
 function normalizeEvent(
 	event: AppLogEvent,
 	maxFieldBytes: number,
 ): AppLogEvent {
+	const shortBudget = Math.min(maxFieldBytes, MAX_SHORT_META_BYTES)
 	const line =
 		event.line !== undefined ? positiveInteger(event.line) : undefined
 	const column =
@@ -228,17 +451,31 @@ function normalizeEvent(
 			? event.occurrences
 			: undefined
 	const causes = event.causes?.length
-		? event.causes.map((cause) => ({
-				...cause,
-				message: truncateFieldByBytes(
-					cause.message || '(empty cause)',
-					maxFieldBytes,
-				),
-				...(cause.stack
-					? { stack: truncateFieldByBytes(String(cause.stack), maxFieldBytes) }
-					: {}),
-			}))
+		? event.causes.slice(0, MAX_CAUSES).map((cause) => {
+				const causeFrames = normalizeFrames(cause.frames, maxFieldBytes)
+				return {
+					...(cause.name
+						? { name: truncateFieldByBytes(String(cause.name), shortBudget) }
+						: {}),
+					...(cause.code
+						? { code: truncateFieldByBytes(String(cause.code), shortBudget) }
+						: {}),
+					message: truncateFieldByBytes(
+						cause.message || '(empty cause)',
+						maxFieldBytes,
+					),
+					...(cause.stack
+						? {
+								stack: truncateFieldByBytes(String(cause.stack), maxFieldBytes),
+							}
+						: {}),
+					...(causeFrames ? { frames: causeFrames } : {}),
+				}
+			})
 		: undefined
+	const frames = normalizeFrames(event.frames, maxFieldBytes)
+	const breadcrumbs = normalizeBreadcrumbs(event.breadcrumbs, maxFieldBytes)
+	const context = normalizeContext(event.context, maxFieldBytes)
 	return {
 		level: validLevel(event.level) ? event.level : 'log',
 		source: validSource(event.source) ? event.source : 'runtime',
@@ -246,8 +483,12 @@ function normalizeEvent(
 			event.message || '(empty log entry)',
 			maxFieldBytes,
 		),
-		...(event.name ? { name: String(event.name) } : {}),
-		...(event.code ? { code: String(event.code) } : {}),
+		...(event.name
+			? { name: truncateFieldByBytes(String(event.name), shortBudget) }
+			: {}),
+		...(event.code
+			? { code: truncateFieldByBytes(String(event.code), shortBudget) }
+			: {}),
 		...(event.stack
 			? { stack: truncateFieldByBytes(String(event.stack), maxFieldBytes) }
 			: {}),
@@ -258,16 +499,69 @@ function normalizeEvent(
 			: {}),
 		...(line !== undefined ? { line } : {}),
 		...(column !== undefined ? { column } : {}),
-		...(event.frames?.length ? { frames: event.frames } : {}),
+		...(frames ? { frames } : {}),
 		...(causes ? { causes } : {}),
-		...(event.breadcrumbs?.length ? { breadcrumbs: event.breadcrumbs } : {}),
-		...(event.context ? { context: event.context } : {}),
-		...(event.fingerprint ? { fingerprint: String(event.fingerprint) } : {}),
+		...(breadcrumbs ? { breadcrumbs } : {}),
+		...(context ? { context } : {}),
+		...(event.fingerprint
+			? {
+					fingerprint: truncateFieldByBytes(
+						String(event.fingerprint),
+						shortBudget,
+					),
+				}
+			: {}),
 		...(occurrences !== undefined ? { occurrences } : {}),
-		...(event.sessionId ? { sessionId: String(event.sessionId) } : {}),
+		...(event.sessionId
+			? {
+					sessionId: truncateFieldByBytes(String(event.sessionId), shortBudget),
+				}
+			: {}),
 		...(validPhase(event.phase) ? { phase: event.phase } : {}),
-		...(event.sourceHash ? { sourceHash: String(event.sourceHash) } : {}),
+		...(event.sourceHash
+			? {
+					sourceHash: truncateFieldByBytes(
+						String(event.sourceHash),
+						shortBudget,
+					),
+				}
+			: {}),
 	}
+}
+
+function clampSerializedEntry(entry: StoredAppLog, maxBytes: number): string {
+	let line = JSON.stringify(entry)
+	if (utf8ByteLength(line) <= maxBytes) return line
+	const trimmed: StoredAppLog = { ...entry }
+	if (trimmed.breadcrumbs) {
+		delete trimmed.breadcrumbs
+		line = JSON.stringify(trimmed)
+		if (utf8ByteLength(line) <= maxBytes) return line
+	}
+	if (trimmed.frames) {
+		delete trimmed.frames
+		line = JSON.stringify(trimmed)
+		if (utf8ByteLength(line) <= maxBytes) return line
+	}
+	if (trimmed.causes) {
+		delete trimmed.causes
+		line = JSON.stringify(trimmed)
+		if (utf8ByteLength(line) <= maxBytes) return line
+	}
+	if (trimmed.context) {
+		delete trimmed.context
+		line = JSON.stringify(trimmed)
+		if (utf8ByteLength(line) <= maxBytes) return line
+	}
+	if (trimmed.stack) {
+		delete trimmed.stack
+		line = JSON.stringify(trimmed)
+		if (utf8ByteLength(line) <= maxBytes) return line
+	}
+	const baseBytes = utf8ByteLength(JSON.stringify({ ...trimmed, message: '' }))
+	const msgBudget = Math.max(64, maxBytes - baseBytes)
+	trimmed.message = truncateFieldByBytes(trimmed.message, msgBudget)
+	return JSON.stringify(trimmed)
 }
 
 function serializeLines(lines: string[]) {
@@ -403,7 +697,10 @@ export function compactAppLogLines(
  * Hidden paths are written directly to avoid App hot-reload feedback.
  */
 export class AppLogStore {
-	private readonly pending = new Map<string, string[]>()
+	private readonly pending = new Map<
+		string,
+		Array<{ line: string; isError: boolean }>
+	>()
 	private readonly timers = new Map<string, number>()
 	private readonly limits: AppLogRetentionLimits
 
@@ -438,10 +735,14 @@ export class AppLogStore {
 			appId: id,
 			...event,
 		}
-		const line = JSON.stringify(entry)
-		const lines = this.pending.get(id) ?? []
-		lines.push(line)
-		this.pending.set(id, lines)
+		const line = clampSerializedEntry(entry, this.limits.lowWatermarkBytes)
+		const queue = this.pending.get(id) ?? []
+		if (queue.length >= MAX_PENDING_LINES_PER_APP) {
+			const dropIndex = queue.findIndex((item) => !item.isError)
+			queue.splice(dropIndex >= 0 ? dropIndex : 0, 1)
+		}
+		queue.push({ line, isError: event.level === 'error' })
+		this.pending.set(id, queue)
 		this.schedule(id)
 	}
 
@@ -488,8 +789,9 @@ export class AppLogStore {
 			window.clearTimeout(timer)
 			this.timers.delete(id)
 		}
-		const lines = this.pending.get(id)?.splice(0) ?? []
-		if (!lines.length) return
+		const items = this.pending.get(id)?.splice(0) ?? []
+		if (!items.length) return
+		const lines = items.map((item) => item.line)
 		await this.lifecycle.run(id, async () => {
 			try {
 				await this.appendLines(id, lines)

@@ -1,5 +1,5 @@
 import { raceWithAbort } from '~/utils/abortable'
-import { isAbortError } from '~/utils/abort'
+import { isAbortError, throwIfAborted } from '~/utils/abort'
 import {
 	APP_AI_LIMITS,
 	AppAIError,
@@ -128,11 +128,11 @@ export class AppAIBridge {
 						signal: run.controller.signal,
 						diagnose: (detail) => this.report(detail, request.runId),
 						emit: (chunk) => {
-							run.controller.signal.throwIfAborted()
+							throwIfAborted(run.controller.signal)
 							this.post({ event: 'ai', runId: request.runId, chunk })
 						},
 						execute: async (toolName, input, toolCallId) => {
-							run.controller.signal.throwIfAborted()
+							throwIfAborted(run.controller.signal)
 							if (
 								!Object.hasOwn(request.settings.tools ?? {}, toolName) ||
 								run.seen.has(toolCallId) ||

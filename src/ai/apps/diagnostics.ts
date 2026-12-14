@@ -126,6 +126,11 @@ export interface AppLogEvent {
 const MAX_CONTEXT_LINE_CHARS = 240
 const CONTEXT_RADIUS = 2
 const MAX_FRAMES_WITH_CONTEXT = 3
+const MAX_STACK_PARSE_CHARS = 64 * 1024
+const MAX_MAPPED_FRAMES = 25
+const MAX_CAUSES = 5
+const MAX_RAW_FRAME_CHARS = 512
+const DUAL_PATH_FS_METHODS = new Set(['fs.mv', 'fs.cp', 'fs.resolvePath'])
 
 function truncateContextLine(line: string): string {
 	if (line.length <= MAX_CONTEXT_LINE_CHARS) return line
@@ -347,10 +352,15 @@ export class AppSourceMapper {
 	}
 
 	parseAndMapStack(stack: string): AppDiagnosticFrame[] {
-		const parsed = parseStackFrames(stack)
+		const boundedStack =
+			stack.length > MAX_STACK_PARSE_CHARS
+				? stack.slice(0, MAX_STACK_PARSE_CHARS)
+				: stack
+		const parsed = parseStackFrames(boundedStack)
 		const seenContext = new Set<string>()
 		const mapped: AppDiagnosticFrame[] = []
 		for (const frame of parsed) {
+			if (mapped.length >= MAX_MAPPED_FRAMES) break
 			const wantContext = seenContext.size < MAX_FRAMES_WITH_CONTEXT
 			const resolved = this.mapLocation(
 				frame.filename,
@@ -365,13 +375,17 @@ export class AppSourceMapper {
 				if (seenContext.has(key)) context = undefined
 				else seenContext.add(key)
 			}
+			const raw =
+				frame.raw.length > MAX_RAW_FRAME_CHARS
+					? `${frame.raw.slice(0, MAX_RAW_FRAME_CHARS - 1)}…`
+					: frame.raw
 			mapped.push({
 				...(frame.function ? { function: frame.function } : {}),
 				filename: resolved.filename,
 				...(resolved.line !== undefined ? { line: resolved.line } : {}),
 				...(resolved.column !== undefined ? { column: resolved.column } : {}),
 				...(resolved.inApp ? { inApp: true } : {}),
-				raw: frame.raw,
+				raw,
 				...(context ? { context } : {}),
 			})
 		}
@@ -411,11 +425,13 @@ export class AppSourceMapper {
 			column = topInApp.column ?? column
 		}
 
-		const causes = event.causes?.map((cause) => {
-			if (!cause.stack) return cause
-			const causeFrames = this.parseAndMapStack(cause.stack)
-			return causeFrames.length ? { ...cause, frames: causeFrames } : cause
-		})
+		const causes = event.causes?.length
+			? event.causes.slice(0, MAX_CAUSES).map((cause) => {
+					if (!cause.stack) return cause
+					const causeFrames = this.parseAndMapStack(cause.stack)
+					return causeFrames.length ? { ...cause, frames: causeFrames } : cause
+				})
+			: undefined
 
 		let context = event.context ? { ...event.context } : undefined
 		if (context?.csp?.sourceFile) {
@@ -557,10 +573,14 @@ export class AppErrorDeduplicator {
 /** Summarize untrusted RPC arguments for diagnostics without copying large payloads or secrets. */
 export function summarizeRPCArgs(method: string, args: unknown[]): string {
 	if (method.startsWith('fs.')) {
-		const paths = args
-			.filter((arg): arg is string => typeof arg === 'string')
-			.slice(0, 2)
-			.map((value) => (value.length > 160 ? `${value.slice(0, 159)}…` : value))
+		const maxPaths = DUAL_PATH_FS_METHODS.has(method) ? 2 : 1
+		const paths: string[] = []
+		for (let i = 0; i < args.length && i < maxPaths; i++) {
+			if (typeof args[i] === 'string') {
+				const value = args[i] as string
+				paths.push(value.length > 160 ? `${value.slice(0, 159)}…` : value)
+			}
+		}
 		return paths.join(' -> ')
 	}
 	if (method.startsWith('kv.')) {

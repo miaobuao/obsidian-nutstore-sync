@@ -8,11 +8,12 @@ import {
 	type ToolSet,
 } from 'ai'
 import { Validator } from '@cfworker/json-schema'
-import type { NutstoreSettings } from '~/settings'
+import type { AiModelSettings } from '~/settings'
 import type { ModuleScope } from '~/modules/lifecycle'
 import { getModelById, getProviderById } from '~/ai/catalog/config'
 import { assertProviderUsable, resolveLanguageModel } from '~/ai/core/runtime'
 import { resolveModelOutputLimit } from '~/ai/core/inference'
+import { throwIfAborted } from '~/utils/abort'
 import { raceWithAbort } from '~/utils/abortable'
 import {
 	APP_AI_LIMITS,
@@ -153,7 +154,7 @@ function redactHostErrorReason(error: unknown): string {
  * model selection and host policy; it has no chat/session or App business state.
  */
 export function createAppAIHost(
-	getSettings: () => Pick<NutstoreSettings['ai'], 'providers' | 'defaultModel'>,
+	getSettings: () => AiModelSettings,
 	scope: ModuleScope,
 ): AppAIHost {
 	let active = 0
@@ -314,7 +315,7 @@ export function createAppAIHost(
 								toolName: name,
 							}),
 							execute: (input, context) => {
-								controller.signal.throwIfAborted()
+								throwIfAborted(controller.signal)
 								return execution.execute(name, input, context.toolCallId)
 							},
 						}),
@@ -358,7 +359,7 @@ export function createAppAIHost(
 				})
 				let bytes = 0
 				for await (const part of result.stream) {
-					controller.signal.throwIfAborted()
+					throwIfAborted(controller.signal)
 					const chunk = streamPart(part)
 					if (!chunk) continue
 					bytes += jsonBytes(wireJSON(chunk))

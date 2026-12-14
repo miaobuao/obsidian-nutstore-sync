@@ -292,4 +292,108 @@ describe('apply-patch correctness and performance', () => {
 			),
 		).toBe(true)
 	})
+
+	it('rejects duplicate raw target paths before mutating any file', async () => {
+		const mem = new MemoryVault({ name: 'DuplicatePatchTargetVault' })
+		mem.seedFile('notes/重复目标 🌱.md', '第一行\n旧值\n第二行\n')
+		const patch = [
+			'*** Begin Patch',
+			'*** Update File: notes/重复目标 🌱.md',
+			'@@',
+			' 第一行',
+			'-旧值',
+			'+改一次',
+			'*** Update File: notes/重复目标 🌱.md',
+			'@@',
+			' 改一次',
+			'-第二行',
+			'+改两次',
+			'*** End Patch',
+		].join('\n')
+
+		await expect(
+			applyPatchTool.execute!(
+				{ purpose: '验证重复目标拒绝', patch },
+				{
+					toolCallId: 'patch-dup',
+					messages: [],
+					context: {
+						app: mem.app as unknown as App,
+						readTracker: createReadTracker(['notes/重复目标 🌱.md']),
+					},
+				},
+			),
+		).rejects.toThrow(/multiple operations target/)
+		expect(mem.readTextDirect('notes/重复目标 🌱.md')).toBe(
+			'第一行\n旧值\n第二行\n',
+		)
+	})
+
+	it('rolls back earlier adds, updates, and deletes when a multi-file patch fails mid-apply', async () => {
+		const mem = new MemoryVault({ name: 'RollbackPatchVault' })
+		mem.seedFile('.hidden/保留 📝.md', '已有占位\n')
+		mem.seedFile('notes/现有 📘.md', '标题\n原始内容 🌱\n')
+		mem.seedFile('notes/待删 🌿.md', '保留原始内容 🧭\n')
+		const app = mem.app as unknown as App
+		const permissionGuard = vi.fn(async () => {})
+		let guardCallsBeforeFailure = -1
+		const baseWriteBinary = app.vault.adapter.writeBinary.bind(
+			app.vault.adapter,
+		)
+		vi.spyOn(app.vault.adapter, 'writeBinary').mockImplementation(
+			async (path, data, opts) => {
+				if (path === '.hidden/阻塞 🚫.md') {
+					guardCallsBeforeFailure = permissionGuard.mock.calls.length
+					throw new Error('simulated mid-apply write failure')
+				}
+				return baseWriteBinary(path, data, opts)
+			},
+		)
+		let recorded: ReversibleToolOp[] = []
+
+		const patch = [
+			'*** Begin Patch',
+			'*** Add File: .hidden/新增 🌱.md',
+			'+临时新建行',
+			'*** Update File: notes/现有 📘.md',
+			'@@',
+			' 标题',
+			'-原始内容 🌱',
+			'+已修改但应回滚 🚀',
+			'*** Delete File: notes/待删 🌿.md',
+			'*** Add File: .hidden/阻塞 🚫.md',
+			'+触发失败',
+			'*** End Patch',
+		].join('\n')
+
+		await expect(
+			applyPatchTool.execute!(
+				{ purpose: '验证多文件原子回滚 🌱', patch },
+				{
+					toolCallId: 'patch-rollback',
+					messages: [],
+					context: {
+						app,
+						permissionGuard,
+						readTracker: createReadTracker([
+							'notes/现有 📘.md',
+							'notes/待删 🌿.md',
+						]),
+						recordMetadata: (_id, metadata) => {
+							recorded = metadata.reversibleOps ?? []
+						},
+					},
+				},
+			),
+		).rejects.toThrow('simulated mid-apply write failure')
+
+		expect(mem.readTextDirect('.hidden/新增 🌱.md')).toBeUndefined()
+		expect(mem.readTextDirect('notes/现有 📘.md')).toBe('标题\n原始内容 🌱\n')
+		expect(mem.readTextDirect('notes/待删 🌿.md')).toBe('保留原始内容 🧭\n')
+		expect(mem.readTextDirect('.hidden/阻塞 🚫.md')).toBeUndefined()
+		// Forward writes/deletes may prompt permissionGuard; rollback itself must not re-prompt.
+		expect(guardCallsBeforeFailure).toBeGreaterThan(0)
+		expect(permissionGuard).toHaveBeenCalledTimes(guardCallsBeforeFailure)
+		expect(recorded).toEqual([])
+	})
 })

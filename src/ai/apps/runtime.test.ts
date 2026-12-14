@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushUntil } from '@test/harness/async-scheduler'
+import { parse as parseScript } from 'acorn'
 import { JSDOM } from 'jsdom'
 import { InMemoryFs } from 'just-bash/browser'
 import { createAppFSDispatcher } from './capabilities/fs'
-import { AppRuntime, runtimeDocument } from './runtime'
+import { AppRuntime, escapeClosingScriptTags, runtimeDocument } from './runtime'
 import { validateAppIcon, appIconContent } from './icon'
 import type { AppContent } from './source'
 import type { AppKV } from './capabilities/kv'
@@ -1242,5 +1243,37 @@ describe('App runtime and trusted SVG boundary', () => {
 				occurrences: 4,
 			}),
 		)
+	})
+
+	it('escapes HTML comment opens and closing script patterns across literals, templates, comments, and binary ops', () => {
+		const source = [
+			'const msg = "中文 <!-- 注释 🚀 </script> 测试";',
+			'const tpl = `模板 <!-- 内嵌 ${1 + 2} </SCRIPT> 🌱`;',
+			'const tag = String.raw`标签 <!-- 原始 📘`;',
+			'// 行注释 <!-- </script>',
+			'/* 块注释 <!-- </script> */',
+			'const split = "a" < "!--" ? 1 : 0;',
+			'const shift = 4 << 1;',
+		].join('\n')
+
+		const escaped = escapeClosingScriptTags(source)
+		expect(escaped).not.toContain('<!--')
+		expect(escaped.toLowerCase()).not.toContain('</script>')
+		expect(() =>
+			parseScript(escaped, { ecmaVersion: 'latest', sourceType: 'script' }),
+		).not.toThrow()
+		const html = runtimeDocument(
+			{
+				html: '<p>容器 🌱</p>',
+				css: '',
+				javascript: source,
+			},
+			'testChannel1',
+		)
+		const scriptBody = html.slice(
+			html.indexOf('<script>') + '<script>'.length,
+			html.lastIndexOf('</script>'),
+		)
+		expect(scriptBody).not.toContain('<!--')
 	})
 })

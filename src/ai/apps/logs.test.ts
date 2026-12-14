@@ -364,4 +364,62 @@ describe('AppLogStore retention, compaction and UTF-8 field guards', () => {
 		expect(cause.stack.startsWith('StackStart')).toBe(true)
 		expect(cause.stack.endsWith('🧭')).toBe(true)
 	})
+
+	it('caps pending queue dropping oldest non-error first and clamps oversized JSONL lines cleanly', async () => {
+		const { appId, logPath, disk, store } = createStoreFixture({
+			highWatermarkBytes: 1024 * 1024,
+			lowWatermarkBytes: 512 * 1024,
+			maxFieldBytes: 4096,
+		})
+
+		store.append(appId, {
+			level: 'info',
+			source: 'console',
+			message: '最早信息 Earliest info 🌱',
+		})
+		store.append(appId, {
+			level: 'error',
+			source: 'uncaught',
+			message: '关键错误 Critical error 🚨',
+		})
+		for (let i = 0; i < 502; i += 1) {
+			store.append(appId, {
+				level: 'info',
+				source: 'console',
+				message: `批量日志 #${i}`,
+			})
+		}
+
+		await store.flush(appId)
+		const flushedLines = (disk.get(logPath) ?? '')
+			.trim()
+			.split('\n')
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as AppLogEvent)
+		expect(flushedLines).toHaveLength(500)
+		expect(
+			flushedLines.some((e) => e.message === '最早信息 Earliest info 🌱'),
+		).toBe(false)
+		expect(
+			flushedLines.some((e) => e.message === '关键错误 Critical error 🚨'),
+		).toBe(true)
+
+		// Single oversized entry is clamped below lowWatermarkBytes without breaking CJK/Emoji UTF-8.
+		const single = createStoreFixture({
+			highWatermarkBytes: 300,
+			lowWatermarkBytes: 200,
+			maxFieldBytes: 2048,
+		})
+		single.store.append(appId, {
+			level: 'info',
+			source: 'console',
+			message: `超长消息 ${'汉🌿'.repeat(200)}`,
+		})
+		await single.store.flush(appId)
+		const rawLine = (single.disk.get(single.logPath) ?? '').trim()
+		expect(rawLine.length).toBeGreaterThan(0)
+		expect(utf8ByteLength(rawLine)).toBeLessThanOrEqual(200)
+		const parsed = JSON.parse(rawLine) as AppLogEvent
+		expect(hasLoneSurrogate(parsed.message)).toBe(false)
+	})
 })

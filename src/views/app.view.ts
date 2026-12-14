@@ -55,11 +55,11 @@ export default class AppView extends ItemView {
 			state && typeof state === 'object'
 				? (Reflect.get(state, 'appId') as unknown)
 				: undefined
+		this.clearRuntime()
 		this.appId = typeof id === 'string' ? id : undefined
 		this.title = undefined
 		this.signature = ''
 		this.renderEpoch++
-		this.clearRuntime()
 		await super.setState(state, result)
 		if (!this.closed) await this.refresh()
 	}
@@ -104,24 +104,31 @@ export default class AppView extends ItemView {
 			return button
 		}
 		action(i18n.t('apps.modify'), 'pencil', async () => {
-			await this.plugin.ai.editApp(this.appId!)
+			const appId = this.appId
+			if (!appId) return
+			await this.plugin.ai.editApp(appId)
 		})
 		action(i18n.t('apps.permissions'), 'shield', async () => {
-			const current = await this.plugin.ai.apps.read(this.appId!)
-			if (this.closed) return
+			const appId = this.appId
+			if (!appId) return
+			const current = await this.plugin.ai.apps.read(appId)
+			if (this.closed || this.appId !== appId) return
 			const modal = this.plugin.ai.lifecycle.scope.ownModal(
 				new AppPermissionsModal(
 					this.plugin.app,
 					this.plugin.ai.apps,
-					this.appId!,
+					appId,
 					current.manifest.title,
 				),
 			)
 			modal.open()
 		})
 		this.pinButton = action(i18n.t('apps.pin'), 'pin', async () => {
-			const current = await this.plugin.ai.apps.read(this.appId!)
-			await this.plugin.ai.apps.setPinned(this.appId!, !current.state.pinned)
+			const appId = this.appId
+			if (!appId) return
+			const current = await this.plugin.ai.apps.read(appId)
+			if (this.closed || this.appId !== appId) return
+			await this.plugin.ai.apps.setPinned(appId, !current.state.pinned)
 		})
 	}
 	private reportActionError(error: unknown) {
@@ -143,7 +150,7 @@ export default class AppView extends ItemView {
 		const epoch = ++this.epoch
 		try {
 			const loaded = await this.plugin.ai.workspaces.load(appId)
-			if (this.closed || epoch !== this.epoch) return
+			if (this.closed || epoch !== this.epoch || this.appId !== appId) return
 			if (this.pinButton) {
 				const label = i18n.t(loaded.state.pinned ? 'apps.unpin' : 'apps.pin')
 				this.pinButton.setAttribute('title', label)
@@ -188,7 +195,8 @@ export default class AppView extends ItemView {
 		void (async () => {
 			// Boot the candidate before swapping, so failing startup keeps the last good App visible.
 			const validated = await this.plugin.ai.workspaces.validate(appId)
-			if (this.closed || epoch !== this.renderEpoch) return
+			if (this.closed || epoch !== this.renderEpoch || this.appId !== appId)
+				return
 			this.signature = JSON.stringify([
 				appId,
 				validated.manifest,

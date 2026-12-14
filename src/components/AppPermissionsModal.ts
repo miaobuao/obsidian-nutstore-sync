@@ -12,6 +12,7 @@ type AppPermissionsStore = Pick<
 
 export default class AppPermissionsModal extends Modal {
 	private epoch = 0
+	private closed = false
 	private listEl?: HTMLElement
 
 	constructor(
@@ -25,18 +26,20 @@ export default class AppPermissionsModal extends Modal {
 	}
 
 	onOpen() {
+		this.closed = false
 		this.listEl = this.contentEl.createDiv({ attr: { 'aria-live': 'polite' } })
 		void this.refresh()
 	}
 
 	private async refresh() {
+		if (this.closed) return
 		const epoch = ++this.epoch
 		try {
 			const permissions = await this.apps.readPermissions(this.appId)
-			if (epoch !== this.epoch) return
+			if (this.closed || epoch !== this.epoch) return
 			this.render(permissions.autoApprovedOperations)
 		} catch (error) {
-			if (epoch === this.epoch) this.renderError(error)
+			if (!this.closed && epoch === this.epoch) this.renderError(error)
 		}
 	}
 
@@ -57,11 +60,14 @@ export default class AppPermissionsModal extends Modal {
 					button
 						.setButtonText(i18n.t('apps.revokePermission'))
 						.onClick(async () => {
+							const epoch = this.epoch
 							button.setDisabled(true)
 							try {
 								await this.apps.revokePermission(this.appId, operation)
+								if (this.closed || epoch !== this.epoch) return
 								await this.refresh()
 							} catch (error) {
+								if (this.closed || epoch !== this.epoch) return
 								new Notice(appError(error))
 								button.setDisabled(false)
 							}
@@ -85,11 +91,14 @@ export default class AppPermissionsModal extends Modal {
 				.setButtonText(i18n.t('apps.clearPermissions'))
 				.setClass('mod-warning')
 				.onClick(async () => {
+					const epoch = this.epoch
 					button.setDisabled(true)
 					try {
 						await this.apps.clearPermissions(this.appId)
+						if (this.closed || epoch !== this.epoch) return
 						await this.refresh()
 					} catch (error) {
+						if (this.closed || epoch !== this.epoch) return
 						new Notice(appError(error))
 						button.setDisabled(false)
 					}
@@ -98,6 +107,7 @@ export default class AppPermissionsModal extends Modal {
 	}
 
 	onClose() {
+		this.closed = true
 		this.epoch++
 		this.listEl = undefined
 		this.contentEl.empty()

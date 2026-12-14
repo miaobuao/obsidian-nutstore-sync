@@ -90,7 +90,13 @@ export class AppStore {
 				const appId = appIdFromPath(path)
 				if (!appId) return
 				const normalized = path.replace(/^\/+/, '')
-				const relative = normalized.slice(`${APP_ROOT_DIR}/${appId}/`.length)
+				const segments = normalized.split('/')
+				const rootLength = APP_ROOT_DIR.split('/').length
+				if (segments[rootLength] !== appId) return
+				const relative = segments
+					.slice(rootLength + 1)
+					.join('/')
+					.toLowerCase()
 				// Only the App-root host files are silent; a nested source file
 				// that happens to share a host file name still reloads.
 				if (
