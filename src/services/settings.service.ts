@@ -39,6 +39,7 @@ import {
 import logger from '~/utils/logger'
 import type NutstorePlugin from '..'
 import { BaseService } from './service.interface'
+import { normalizeWebDavCredentials } from './webdav-sso.service'
 
 export default class SettingsService extends BaseService {
 	private reloadSettingsPromise: Promise<void> | null = null
@@ -89,6 +90,7 @@ export default class SettingsService extends BaseService {
 			DEFAULT_SETTINGS,
 			stored,
 		) as NutstoreSettings
+		settings.ssoCredentials = normalizeWebDavCredentials(stored.ssoCredentials)
 		settings.conflictStrategy = firstEnum(
 			Object.values(ConflictStrategy),
 			DEFAULT_SETTINGS.conflictStrategy,

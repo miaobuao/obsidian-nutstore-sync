@@ -1,3 +1,4 @@
+import type { WebDavCredentials } from '@nutstore/sso-js'
 import {
 	App,
 	Platform,
@@ -137,7 +138,7 @@ export function getSyncPolicyNameI18nKey(
 
 export interface NutstoreCredentials {
 	credential: string
-	oauthResponseText: string
+	ssoCredentials?: WebDavCredentials
 }
 
 export interface NutstoreSettings extends NutstoreCredentials {
@@ -224,7 +225,7 @@ export const DEFAULT_SETTINGS: NutstoreSettings = {
 	nutstoreEnterpriseBaseUrl: '',
 	remoteDir: '',
 	conflictStrategy: ConflictStrategy.NoConflictMerge,
-	oauthResponseText: '',
+	ssoCredentials: undefined,
 	loginMode: 'sso',
 	confirmBeforeSync: true,
 	confirmBeforeDeleteInAutoSync: true,
@@ -545,8 +546,6 @@ export class NutstoreSettingTab extends PluginSettingTab {
 						void section.display()
 						return () => {
 							target.element = undefined
-							if (section === this.accountSettings)
-								void this.accountSettings.hide()
 							if (section === this.troubleshootingSettings)
 								this.troubleshootingSettings.hide()
 						}
@@ -697,13 +696,11 @@ export class NutstoreSettingTab extends PluginSettingTab {
 		}
 	}
 
-	async onClose() {
-		await this.accountSettings.hide()
+	onClose() {
 		this.troubleshootingSettings.hide()
 	}
 
 	unload() {
-		void this.accountSettings.hide()
 		for (const subscription of this.subscriptions) {
 			subscription.unsubscribe()
 		}

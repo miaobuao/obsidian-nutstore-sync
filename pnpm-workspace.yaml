@@ -14,3 +14,5 @@ allowBuilds:
   esbuild: true
   lefthook: true
   node-liblzma: true
+packages:
+  - packages/*

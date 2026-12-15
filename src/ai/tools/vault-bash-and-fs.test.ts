@@ -112,7 +112,7 @@ describe('Vault Bash, filesystem snapshot, resource data URL, and deletion prefe
 		const originalTrash = app.fileManager.trashFile.bind(app.fileManager)
 		app.fileManager.trashFile = vi.fn(async (file) => {
 			trashed.push(file.path)
-			await originalTrash(file)
+			return await originalTrash(file)
 		})
 
 		for (const [index, path] of paths.entries()) {

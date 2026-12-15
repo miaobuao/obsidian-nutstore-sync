@@ -4,6 +4,7 @@ import i18n from '~/i18n'
 import { emitCancelSync, emitStopGc } from '~/events'
 import { SyncStartMode } from '~/sync'
 import SyncExecutorService from '~/services/sync-executor.service'
+import WebDavSsoService from '~/services/webdav-sso.service'
 import { WebDAVService } from '~/services/webdav.service'
 import GcService from '~/services/gc.service'
 import ScheduledSyncService from '~/services/scheduled-sync.service'
@@ -26,6 +27,7 @@ import { ModuleLifecycle, type ModuleScope } from './lifecycle'
 export class SyncModule {
 	readonly executor: SyncExecutorService
 	readonly webdav: WebDAVService
+	readonly sso: WebDavSsoService
 	readonly gc: GcService
 	readonly scheduled: ScheduledSyncService
 	readonly realtime: RealtimeSyncService
@@ -42,6 +44,7 @@ export class SyncModule {
 	constructor(private readonly plugin: NutstorePlugin) {
 		this.executor = new SyncExecutorService(plugin)
 		this.webdav = new WebDAVService(plugin)
+		this.sso = new WebDavSsoService(plugin)
 		this.gc = new GcService(plugin)
 		this.scheduled = new ScheduledSyncService(plugin, this.executor)
 		this.realtime = new RealtimeSyncService(plugin, this.executor)
@@ -132,7 +135,6 @@ export class SyncModule {
 		}
 		emitCancelSync()
 		emitStopGc()
-		await this.plugin.settingTab?.accountSettings.hide()
 		await this.executor.stop()
 		await this.gc.waitUntilIdle()
 		this.plugin.toggleSyncUI(false)

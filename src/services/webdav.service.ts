@@ -1,4 +1,5 @@
 import { createClient, WebDAVClient } from 'webdav'
+import i18n from '~/i18n'
 import NutstorePlugin from '../index'
 import { getNutstoreDavEndpoint } from '../utils/nutstore-endpoints'
 import { createRateLimitedWebDAVClient } from '../utils/rate-limited-client'
@@ -22,10 +23,13 @@ export class WebDAVService extends BaseService {
 				password: connection.credential,
 			})
 		} else {
-			const oauth = await this.plugin.getDecryptedOAuthInfo(connection)
+			const sso = this.plugin.getSsoCredentials(connection)
+			if (!sso) {
+				throw new Error(i18n.t('sync.error.ssoTokenInvalid'))
+			}
 			client = createClient(davEndpoint, {
-				username: oauth.username,
-				password: oauth.access_token,
+				username: sso.username,
+				password: sso.access_token,
 			})
 		}
 		scope.check()

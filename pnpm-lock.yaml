@@ -44,8 +44,8 @@ importers:
         specifier: ^1.31.0
         version: 1.32.1(@cfworker/json-schema@4.1.1)(supports-color@8.1.1)(zod@4.6.7)
       '@nutstore/sso-js':
-        specifier: ^0.0.9
-        version: 0.0.9
+        specifier: workspace:*
+        version: link:packages/sso-js
       '@solid-primitives/i18n':
         specifier: ^2.2.1
         version: 2.2.1(solid-js@1.9.17)
@@ -181,7 +181,7 @@ importers:
         version: 10.10.0(jiti@2.7.0)(supports-color@8.1.1)
       eslint-plugin-obsidianmd:
         specifier: ^0.4.2
-        version: 0.4.2(@eslint/js@10.0.1(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1)))(@eslint/json@1.2.0)(@typescript-eslint/parser@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3))(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(obsidian@1.14.4(@codemirror/state@6.7.6)(@codemirror/view@6.43.15))(supports-color@8.1.1)(typescript-eslint@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3))
+        version: 0.4.2(@eslint/js@10.0.1(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1)))(@eslint/json@1.2.0)(@typescript-eslint/parser@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3))(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(obsidian@1.16.0(@codemirror/state@6.7.6)(@codemirror/view@6.43.15))(supports-color@8.1.1)(typescript-eslint@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3))
       eslint-plugin-solid:
         specifier: ^0.14.5
         version: 0.14.5(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
@@ -214,7 +214,7 @@ importers:
         version: 7.0.2
       obsidian:
         specifier: latest
-        version: 1.14.4(@codemirror/state@6.7.6)(@codemirror/view@6.43.15)
+        version: 1.16.0(@codemirror/state@6.7.6)(@codemirror/view@6.43.15)
       postcss:
         specifier: ^8.5.28
         version: 8.5.28
@@ -245,6 +245,8 @@ importers:
       vitest:
         specifier: ^3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1)(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0)
+
+  packages/sso-js: {}
 
 packages:
 
@@ -1103,9 +1105,6 @@ packages:
 
   '@nodable/entities@3.0.0':
     resolution: {integrity: sha512-8L9xFeTYKhm49xfIypoe2W5wV1m/3Z58kT+7kR9A8OyFxcPduI4VmxaUMQyKYrRjUoLLSXv6EKKID5Tvj9cUVw==}
-
-  '@nutstore/sso-js@0.0.9':
-    resolution: {integrity: sha512-2yPVymjoqvYShUIJTv/McZWnRJ0RuRAw0rX8NjPmaXbRLoodbpTd2wgzLGY/UnaVCJ4d1xMIV/TzsZ2clSuuDg==, tarball: https://npm.pkg.github.com/download/@nutstore/sso-js/0.0.9/95d4a8e1fa155d3451efc594efaa9c25d55bd563}
 
   '@parcel/watcher-android-arm64@2.5.1':
     resolution: {integrity: sha512-KF8+j9nNbUN8vzOFDpRMsaKBHZ/mcjEjMToVMJOhTozkDonQFFrRcfdLWn6yWKCmJKmdVxSgHiYvTCef4/qcBA==}
@@ -3797,8 +3796,8 @@ packages:
     resolution: {integrity: sha512-gXah6aZrcUxjWg2zR2MwouP2eHlCBzdV4pygudehaKXSGW4v2AsRQUK+lwwXhii6KFZcunEnmSUoYp5CXibxtA==}
     engines: {node: '>= 0.4'}
 
-  obsidian@1.14.4:
-    resolution: {integrity: sha512-Kyo+5t0wFW2On5irLOPrgtwWDnaJsvE9n/P1OVvdPytx+NqeHJXvxVqADNOqLp9bU1+I64B6i+dHb0fxR/ss3w==}
+  obsidian@1.16.0:
+    resolution: {integrity: sha512-kMnyIP3t1QrxUNyQVqs3hrobUS5cD1HJHPeK9pZBez+oY1Th6zYZ2/tgrE9etSURpmam76YBWGbhwU9lubHqJA==}
     peerDependencies:
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.43.13
@@ -5755,8 +5754,6 @@ snapshots:
 
   '@nodable/entities@3.0.0': {}
 
-  '@nutstore/sso-js@0.0.9': {}
-
   '@parcel/watcher-android-arm64@2.5.1':
     optional: true
 
@@ -7412,7 +7409,7 @@ snapshots:
     dependencies:
       eslint: 10.10.0(jiti@2.7.0)(supports-color@8.1.1)
 
-  eslint-plugin-obsidianmd@0.4.2(@eslint/js@10.0.1(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1)))(@eslint/json@1.2.0)(@typescript-eslint/parser@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3))(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(obsidian@1.14.4(@codemirror/state@6.7.6)(@codemirror/view@6.43.15))(supports-color@8.1.1)(typescript-eslint@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)):
+  eslint-plugin-obsidianmd@0.4.2(@eslint/js@10.0.1(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1)))(@eslint/json@1.2.0)(@typescript-eslint/parser@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3))(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(obsidian@1.16.0(@codemirror/state@6.7.6)(@codemirror/view@6.43.15))(supports-color@8.1.1)(typescript-eslint@8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)):
     dependencies:
       '@eslint-community/eslint-plugin-eslint-comments': 4.7.2(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))
       '@eslint/config-helpers': 0.4.2
@@ -7430,7 +7427,7 @@ snapshots:
       eslint-plugin-no-unsanitized: 4.1.5(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))
       eslint-plugin-security: 2.1.1
       globals: 14.0.0
-      obsidian: 1.14.4(@codemirror/state@6.7.6)(@codemirror/view@6.43.15)
+      obsidian: 1.16.0(@codemirror/state@6.7.6)(@codemirror/view@6.43.15)
       semver: 7.8.5
       typescript: 5.4.5
       typescript-eslint: 8.69.0(eslint@10.10.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
@@ -8983,7 +8980,7 @@ snapshots:
       define-properties: 1.2.1
       es-object-atoms: 1.1.2
 
-  obsidian@1.14.4(@codemirror/state@6.7.6)(@codemirror/view@6.43.15):
+  obsidian@1.16.0(@codemirror/state@6.7.6)(@codemirror/view@6.43.15):
     dependencies:
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.43.15

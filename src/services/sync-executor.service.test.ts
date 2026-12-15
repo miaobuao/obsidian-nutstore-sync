@@ -57,7 +57,7 @@ function fixture(configDir = '.settings-设置-🌿') {
 		loginMode: 'manual' as const,
 		nutstoreEnterpriseBaseUrl: '',
 		credential: 'neutral-credential',
-		oauthResponseText: '',
+		ssoCredentials: undefined,
 	}
 	const plugin = {
 		isSyncing: false,

@@ -152,7 +152,7 @@ function createViewFixture() {
 			loginMode: DEFAULT_SETTINGS.loginMode,
 			nutstoreEnterpriseBaseUrl: DEFAULT_SETTINGS.nutstoreEnterpriseBaseUrl,
 			credential: '',
-			oauthResponseText: '',
+			ssoCredentials: undefined,
 		}),
 		getRemoteAccountId: async () => '账号样本 🌱',
 		remoteBaseDir: TEST_REMOTE,

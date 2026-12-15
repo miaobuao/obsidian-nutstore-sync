@@ -534,6 +534,7 @@ export class MemoryVault {
 		return {
 			trashFile: async (file: TAbstractFile) => {
 				await this.adapter.trashLocal(file.path)
+				return true
 			},
 		} as FileManager
 	}

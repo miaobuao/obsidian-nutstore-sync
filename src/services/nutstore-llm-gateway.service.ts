@@ -1,6 +1,14 @@
 import type { ModuleScope } from '~/modules/lifecycle'
 import { guardIO } from '~/modules/guard-io'
-import { LlmGatewayClient } from '@nutstore/sso-js'
+import {
+	cancelDeviceAuthorization,
+	createDeviceAuthorization,
+	createVerificationUrl,
+	exchangeDeviceToken,
+	getLlmGatewayEndpoints,
+	refreshToken,
+	type GatewayTokenResponse,
+} from '@nutstore/sso-js'
 import { Notice } from 'obsidian'
 import { Subscription, timer } from 'rxjs'
 import {
@@ -70,12 +78,11 @@ export interface NutstoreLlmGatewayAuthSettings {
 	pendingAuthorization?: NutstoreLlmGatewayPendingAuthorization
 }
 
-interface OAuthTokenResponse {
-	access_token: string
-	refresh_token: string
-	expires_in?: number
-	refresh_expires_in?: number
-}
+type OAuthTokenResponse = Pick<
+	GatewayTokenResponse,
+	'access_token' | 'refresh_token'
+> &
+	Partial<Pick<GatewayTokenResponse, 'expires_in' | 'refresh_expires_in'>>
 
 export interface NutstoreLlmGatewayPendingAuthorization {
 	clientId: string
@@ -167,7 +174,6 @@ function toModelConfig(model: NutstoreLlmGatewayModel): AIModelInput {
 }
 
 export default class NutstoreLlmGatewayService extends BaseService {
-	private readonly client: LlmGatewayClient
 	private refreshSubscription: Subscription | null = null
 	private authorizationPollingSubscription: Subscription | null = null
 
@@ -176,12 +182,13 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		private readonly scope: ModuleScope,
 	) {
 		super()
-		this.client = guardIO(
-			new LlmGatewayClient({
-				fetcher: (input, init) => this.fetch(input, init),
-			}),
-			scope.check,
-		)
+	}
+
+	private get gatewayOptions() {
+		return {
+			fetcher: this.fetch,
+			signal: this.scope.signal,
+		}
 	}
 
 	private fetch: typeof fetch = (input, init) => {
@@ -237,15 +244,18 @@ export default class NutstoreLlmGatewayService extends BaseService {
 			)
 		}
 
-		const deviceAuth = await this.client.createDeviceAuthorization({
-			clientId,
-		})
+		const deviceAuth = await this.scope.wait(
+			createDeviceAuthorization({
+				clientId,
+				...this.gatewayOptions,
+			}),
+		)
 		const pendingAuthorization: NutstoreLlmGatewayPendingAuthorization = {
 			clientId,
 			deviceCode: deviceAuth.device_code,
 			userCode: deviceAuth.user_code,
 			verificationUri: deviceAuth.verification_uri,
-			verificationUrl: this.client.createVerificationUrl({
+			verificationUrl: createVerificationUrl({
 				verificationUri: deviceAuth.verification_uri,
 				userCode: deviceAuth.user_code,
 			}),
@@ -296,7 +306,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 			return false
 		}
 
-		const endpoints = this.client.getLlmGatewayEndpoints()
+		const endpoints = getLlmGatewayEndpoints()
 		const response = await this.fetch(endpoints.models, {
 			method: 'GET',
 			headers: { Authorization: `Bearer ${token}` },
@@ -374,14 +384,11 @@ export default class NutstoreLlmGatewayService extends BaseService {
 			await this.plugin.settingsService.saveSettings()
 		}
 
-		const response = await this.fetch(
-			this.client.getLlmGatewayEndpoints().rateLimits,
-			{
-				method: 'GET',
-				headers: { Authorization: `Bearer ${token}` },
-				cache: 'no-store',
-			},
-		)
+		const response = await this.fetch(getLlmGatewayEndpoints().rateLimits, {
+			method: 'GET',
+			headers: { Authorization: `Bearer ${token}` },
+			cache: 'no-store',
+		})
 		if (!response.ok) {
 			if (isAuthError(response.status)) {
 				this.clearProviderAndAuth()
@@ -488,9 +495,12 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		}
 
 		try {
-			const token = await this.client.refreshToken({
-				refreshToken: this.settings.refreshToken,
-			})
+			const token = await this.scope.wait(
+				refreshToken({
+					refreshToken: this.settings.refreshToken,
+					...this.gatewayOptions,
+				}),
+			)
 			this.applyToken(token)
 			return token.access_token
 		} catch (error) {
@@ -516,7 +526,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		accessToken: string,
 		models: Record<string, AIModelConfig>,
 	): AIProviderConfig {
-		const endpoints = this.client.getLlmGatewayEndpoints()
+		const endpoints = getLlmGatewayEndpoints()
 		return {
 			id: NUTSTORE_LLM_GATEWAY_PROVIDER_ID,
 			env: [],
@@ -656,10 +666,13 @@ export default class NutstoreLlmGatewayService extends BaseService {
 				return
 			}
 
-			const result = await this.client.pollDeviceToken({
-				deviceCode: pending.deviceCode,
-				userCode: pending.userCode,
-			})
+			const result = await this.scope.wait(
+				exchangeDeviceToken({
+					deviceCode: pending.deviceCode,
+					userCode: pending.userCode,
+					...this.gatewayOptions,
+				}),
+			)
 			if (this.settings.pendingAuthorization?.deviceCode !== pending.deviceCode)
 				return
 
@@ -724,9 +737,12 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		}
 
 		try {
-			await this.client.cancelDeviceAuthorization({
-				deviceCode: pending.deviceCode,
-			})
+			await this.scope.wait(
+				cancelDeviceAuthorization({
+					deviceCode: pending.deviceCode,
+					...this.gatewayOptions,
+				}),
+			)
 		} catch (error) {
 			this.scope.check()
 			logger.error(error)

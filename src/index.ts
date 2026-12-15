@@ -16,6 +16,7 @@ import I18nService from './services/i18n.service'
 import LoggerService from './services/logger.service'
 import ProtocolService from './services/protocol.service'
 import SettingsService from './services/settings.service'
+import { normalizeWebDavCredentials } from './services/webdav-sso.service'
 import {
 	NutstoreConnection,
 	NutstoreLocalSettings,
@@ -23,7 +24,6 @@ import {
 	NutstoreSettings,
 	NutstoreSyncSettings,
 } from './settings'
-import { decryptOAuthResponse } from './utils/decrypt-ticket-response'
 import logger from './utils/logger'
 import { stdRemotePath } from './utils/std-remote-path'
 
@@ -109,24 +109,24 @@ export default class NutstorePlugin extends Plugin {
 			loginMode: settings.loginMode,
 			nutstoreEnterpriseBaseUrl: settings.nutstoreEnterpriseBaseUrl,
 			credential: this.settings.credential,
-			oauthResponseText: this.settings.oauthResponseText,
+			ssoCredentials: this.settings.ssoCredentials
+				? { ...this.settings.ssoCredentials }
+				: undefined,
 		}
 	}
 
-	async getDecryptedOAuthInfo(connection = this.getConnectionSnapshot()) {
-		return decryptOAuthResponse(connection.oauthResponseText)
+	getSsoCredentials(connection = this.getConnectionSnapshot()) {
+		return normalizeWebDavCredentials(connection.ssoCredentials)
 	}
 
 	async getToken(connection = this.getConnectionSnapshot()) {
-		let token
+		let token: string
 		if (connection.loginMode === 'sso') {
-			let oauth
-			try {
-				oauth = await this.getDecryptedOAuthInfo(connection)
-			} catch {
+			const sso = this.getSsoCredentials(connection)
+			if (!sso) {
 				throw new Error(i18n.t('sync.error.ssoTokenInvalid'))
 			}
-			token = `${oauth.username}:${oauth.access_token}`
+			token = `${sso.username}:${sso.access_token}`
 		} else {
 			token = `${connection.account}:${connection.credential}`
 		}
@@ -135,7 +135,11 @@ export default class NutstorePlugin extends Plugin {
 
 	async getRemoteAccountId(connection = this.getConnectionSnapshot()) {
 		if (connection.loginMode === 'sso') {
-			return (await this.getDecryptedOAuthInfo(connection)).username.trim()
+			const sso = this.getSsoCredentials(connection)
+			if (!sso) {
+				throw new Error(i18n.t('sync.error.ssoTokenInvalid'))
+			}
+			return sso.username.trim()
 		}
 		return connection.account.trim()
 	}
@@ -146,11 +150,7 @@ export default class NutstorePlugin extends Plugin {
 	 */
 	isAccountConfigured(connection = this.getConnectionSnapshot()): boolean {
 		if (connection.loginMode === 'sso') {
-			// SSO 模式：检查是否有 OAuth 响应数据
-			return (
-				!!connection.oauthResponseText &&
-				connection.oauthResponseText.trim() !== ''
-			)
+			return this.getSsoCredentials(connection) !== undefined
 		} else {
 			// 手动模式：检查账号和凭证是否都已填写
 			return (
