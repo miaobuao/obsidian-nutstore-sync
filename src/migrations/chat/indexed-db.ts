@@ -5,11 +5,12 @@ import type {
 } from '~/ai/chat/domain'
 import type { SessionsFileBackend } from '~/ai/chat/session/session-files'
 import {
-	readLegacyChatSession,
+	decodeLegacyChatSession,
 	type ChatMetaRecord,
 	type SessionLegacyStore,
 } from '~/ai/chat/session/legacy-session-store'
 import { encodeChatSessionForStorage } from '~/ai/chat/session/session-persistence'
+import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
 import type { LocalState } from '~/storage/local-state'
 import logger from '~/utils/logger'
 import { runMigration } from '../linear'
@@ -59,62 +60,95 @@ export async function importLegacyChatSessions(
 	let keys: string[]
 	try {
 		keys = await legacy.listSessionKeys()
-	} catch {
+	} catch (error) {
+		logger.warn('Could not list legacy chat sessions, will retry later', error)
 		return null
 	}
 	if (keys.length === 0) {
-		await writeLegacyChatCheckpoint(checkpoint)
+		if (legacy.isUsingIndexedDb?.() !== false) {
+			await writeLegacyChatCheckpoint(checkpoint)
+		}
 		return null
 	}
-	let meta = {
-		meta: null as ChatMetaRecord | null,
-		index: [] as ChatSessionIndexItem[],
+	let meta: {
+		meta: ChatMetaRecord | null
+		index: ChatSessionIndexItem[]
 	}
 	try {
 		meta = await legacy.getMeta()
-	} catch {
-		/* keep defaults */
+	} catch (error) {
+		logger.warn('Could not read legacy chat metadata, will retry later', error)
+		return null
 	}
+	let allSucceeded = true
 	const diskIds = new Set(await backend.listSessionIds())
 	let migrated = false
-	let allSucceeded = true
 	for (const key of keys) {
 		if (diskIds.has(key)) {
 			continue
 		}
+		let stored: unknown
 		try {
-			const decoded = await readLegacyChatSession(legacy, key)
-			if (!decoded) continue
-			const rehydrated = rehydrate(decoded)
-			const snapshot = await encodeChatSessionForStorage(rehydrated.session)
-			const item = meta.index.find((entry) => entry.id === key)
-			try {
-				await runMigration<SessionStorageState, 1>(
-					{ version: 0, session: decoded },
-					1,
-					{
-						0: async () => {
-							await backend.writeSessionFile(key, {
-								session: snapshot,
-								title: item?.title,
-							})
-							return { version: 1 as const }
-						},
-					},
-				)
-				migrated = true
-			} catch (writeError) {
+			stored = await legacy.getSession(key)
+		} catch (error) {
+			allSucceeded = false
+			logger.warn(
+				`Could not read legacy chat session ${key}, will retry later`,
+				error,
+			)
+			continue
+		}
+		let decoded: ReturnType<typeof decodeLegacyChatSession>
+		try {
+			decoded = decodeLegacyChatSession(stored)
+		} catch (error) {
+			logger.warn(`Skipping corrupt legacy chat session ${key}`, error)
+			continue
+		}
+		if (!decoded) continue
+		let rehydrated: ReturnType<typeof rehydrate>
+		try {
+			rehydrated = rehydrate(decoded)
+		} catch (error) {
+			if (error instanceof UnsupportedChatSchemaVersionError) {
 				allSucceeded = false
 				logger.warn(
-					`Failed to write migrated chat session ${key}, will retry later`,
-					writeError,
+					`Legacy chat session ${key} uses unsupported schemaVersion ${error.schemaVersion}, will retry later`,
+					error,
 				)
+			} else {
+				logger.warn(`Skipping invalid legacy chat session ${key}`, error)
 			}
+			continue
+		}
+		try {
+			const snapshot = await encodeChatSessionForStorage(rehydrated.session)
+			const item = meta.index.find((entry) => entry.id === key)
+			await runMigration<SessionStorageState, 1>(
+				{ version: 0, session: decoded },
+				1,
+				{
+					0: async () => {
+						await backend.writeSessionFile(key, {
+							session: snapshot,
+							title: item?.title,
+						})
+						return { version: 1 as const }
+					},
+				},
+			)
+			migrated = true
 		} catch (error) {
-			logger.warn(`Failed to migrate chat session ${key}, skipping it`, error)
+			allSucceeded = false
+			logger.warn(
+				`Failed to migrate chat session ${key}, will retry later`,
+				error,
+			)
 		}
 	}
 	const completed =
-		allSucceeded && (await writeLegacyChatCheckpoint(checkpoint))
+		allSucceeded &&
+		legacy.isUsingIndexedDb?.() !== false &&
+		(await writeLegacyChatCheckpoint(checkpoint))
 	return { ...meta, migrated, completed }
 }

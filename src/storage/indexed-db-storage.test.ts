@@ -6,6 +6,14 @@ import { createIndexedDbStorage } from './indexed-db-storage'
 afterEach(() => vi.restoreAllMocks())
 
 describe('IndexedDB recovery with localforage', () => {
+	it('reports the active IndexedDB driver after initialization', async () => {
+		const storage = createIndexedDbStorage<string>(crypto.randomUUID(), 'notes')
+
+		await storage.keys()
+
+		expect(storage.isUsingIndexedDb()).toBe(true)
+	})
+
 	it.each([
 		'Connection to Indexed Database server lost. Refresh the page to try again',
 		'数据库连接中断 📚',

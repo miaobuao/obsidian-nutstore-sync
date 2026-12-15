@@ -10,6 +10,7 @@ import { SessionsFileBackend } from './session-files'
 import { UnsupportedChatSchemaVersionError } from './session-schema'
 import { encodeChatSessionForStorage } from './session-persistence'
 import { SessionStore, SessionUnavailableError } from './session-store'
+import { getLocalStateDir, LocalState } from '~/storage/local-state'
 
 vi.mock('~/i18n', () => ({ default: { t: (key: string) => key } }))
 
@@ -184,6 +185,67 @@ describe('session loading failures', () => {
 		)
 		expect(legacyGetSession).not.toHaveBeenCalled()
 		expect(await app.vault.adapter.read(sessionPath)).toBe(futurePayload)
+	})
+
+	it('keeps legacy fallback and disk loading available after a migration read failure', async () => {
+		const mem = new MemoryVault({ name: 'LegacyMigrationRetryVault' })
+		const app = mem.app as unknown as App
+		const backend = new SessionsFileBackend(app)
+		const checkpoint = new LocalState<1>(
+			app.vault,
+			`${getLocalStateDir(app.vault.configDir)}/legacy-chat-sessions/v1.json`,
+			(value): value is 1 => value === 1,
+		)
+		const legacyId = '旧会话-中性-🌿'
+		const fragmentId = '片段-中性-🌿'
+		let failListing = true
+		const state = new ChatState()
+		const store = new SessionStore(
+			state,
+			{ sanitizeSessionSelection: () => false } as unknown as Selection,
+			backend,
+			{
+				listSessionKeys: async () => {
+					if (failListing) {
+						failListing = false
+						throw new Error('索引读取失败 🌿')
+					}
+					return [legacyId]
+				},
+				getSession: async (id) =>
+					id === legacyId
+						? {
+								id: legacyId,
+								createdAt: 1,
+								updatedAt: 2,
+								fragments: [
+									{
+										id: fragmentId,
+										createdAt: 1,
+										updatedAt: 2,
+										messages: [],
+									},
+								],
+								activeFragmentId: fragmentId,
+							}
+						: undefined,
+				unsetSession: async () => {},
+				getMeta: async () => ({ meta: null, index: [] }),
+			},
+			undefined,
+			checkpoint,
+		)
+
+		await expect(store.loadSessionIndex()).resolves.toBeUndefined()
+		expect(await app.vault.adapter.exists(checkpoint.path)).toBe(false)
+
+		const restored = await store.loadSessionById(legacyId)
+		expect(restored.id).toBe(legacyId)
+		expect(state.loadedSessions.has(legacyId)).toBe(true)
+		expect(await backend.listSessionIds()).toEqual([legacyId])
+
+		await store.loadSessionIndex()
+		expect(await app.vault.adapter.exists(checkpoint.path)).toBe(true)
 	})
 
 	it('keeps a future-schema chat-meta.json untouched on disk during index load and reconciliation', async () => {

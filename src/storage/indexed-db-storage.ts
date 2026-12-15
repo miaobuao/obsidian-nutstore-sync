@@ -18,21 +18,24 @@ function canRecover(error: unknown): boolean {
 
 export function createIndexedDbStorage<T>(name: string, storeName: string) {
 	const instance = localforage.createInstance({ name, storeName })
-	return useStorage<T>({
-		instance,
-		shouldRecover: (error) =>
-			instance.driver() === localforage.INDEXEDDB && canRecover(error),
-		recover: () => {
-			// localforage 1.10 shares this connection across stores. Closing it forces
-			// its transaction-level reconnect to reopen the database and update all
-			// shared instances on the next call.
-			// Keep this private-driver dependency here; integration tests exercise it
-			// against the actual library so upgrades cannot silently break recovery.
-			const driver = instance as LocalForage & {
-				_dbInfo?: { db?: IDBDatabase | null }
-			}
-			driver._dbInfo?.db?.close()
-		},
-		maxRetries: 1,
-	})
+	return {
+		...useStorage<T>({
+			instance,
+			shouldRecover: (error) =>
+				instance.driver() === localforage.INDEXEDDB && canRecover(error),
+			recover: () => {
+				// localforage 1.10 shares this connection across stores. Closing it forces
+				// its transaction-level reconnect to reopen the database and update all
+				// shared instances on the next call.
+				// Keep this private-driver dependency here; integration tests exercise it
+				// against the actual library so upgrades cannot silently break recovery.
+				const driver = instance as LocalForage & {
+					_dbInfo?: { db?: IDBDatabase | null }
+				}
+				driver._dbInfo?.db?.close()
+			},
+			maxRetries: 1,
+		}),
+		isUsingIndexedDb: () => instance.driver() === localforage.INDEXEDDB,
+	}
 }

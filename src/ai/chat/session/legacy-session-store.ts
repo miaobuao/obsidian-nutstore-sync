@@ -37,40 +37,28 @@ export interface SessionLegacyStore {
 		meta: ChatMetaRecord | null
 		index: ChatSessionIndexItem[]
 	}>
+	/** False when localforage fell back instead of reading the IndexedDB store. */
+	isUsingIndexedDb?(): boolean
 }
 
 export function createLegacySessionStore(): SessionLegacyStore {
 	return {
-		listSessionKeys: async () => {
-			try {
-				return await chatSessionKV.keys()
-			} catch {
-				return []
-			}
-		},
-		getSession: async (id) => {
-			try {
-				return await chatSessionKV.get(id)
-			} catch {
-				return undefined
-			}
-		},
+		listSessionKeys: () => chatSessionKV.keys(),
+		getSession: (id) => chatSessionKV.get(id),
 		unsetSession: (id) => chatSessionKV.unset(id),
 		getMeta: async () => {
-			try {
-				const [metaRaw, indexRaw] = await Promise.all([
-					chatMetaKV.get(CHAT_META_KEY),
-					chatMetaKV.get(CHAT_INDEX_KEY),
-				])
-				const meta = isChatMetaRecord(metaRaw) ? metaRaw : null
-				const index = Array.isArray(indexRaw)
-					? indexRaw.filter(isChatSessionIndexItem)
-					: []
-				return { meta, index }
-			} catch {
-				return { meta: null, index: [] }
-			}
+			const [metaRaw, indexRaw] = await Promise.all([
+				chatMetaKV.get(CHAT_META_KEY),
+				chatMetaKV.get(CHAT_INDEX_KEY),
+			])
+			const meta = isChatMetaRecord(metaRaw) ? metaRaw : null
+			const index = Array.isArray(indexRaw)
+				? indexRaw.filter(isChatSessionIndexItem)
+				: []
+			return { meta, index }
 		},
+		isUsingIndexedDb: () =>
+			chatSessionKV.isUsingIndexedDb() && chatMetaKV.isUsingIndexedDb(),
 	}
 }
 
@@ -93,12 +81,16 @@ function isChatSessionIndexItem(value: unknown): value is ChatSessionIndexItem {
 	)
 }
 
+export function decodeLegacyChatSession(stored: unknown) {
+	if (stored && typeof stored === 'object') {
+		return decodeChatSessionFromStorage(stored as PersistedChatSession)
+	}
+	return undefined
+}
+
 export async function readLegacyChatSession(
 	legacy: SessionLegacyStore,
 	id: string,
 ) {
-	const stored = await legacy.getSession(id).catch(() => undefined)
-	if (stored && typeof stored === 'object') {
-		return decodeChatSessionFromStorage(stored as PersistedChatSession)
-	}
+	return decodeLegacyChatSession(await legacy.getSession(id))
 }
