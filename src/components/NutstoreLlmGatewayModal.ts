@@ -13,7 +13,13 @@ import logger from '~/utils/logger'
 import type NutstorePlugin from '..'
 
 type NutstoreLlmGatewayTab = 'models' | 'usage'
-type RefreshStatus = 'idle' | 'loading' | 'success' | 'error'
+type RefreshState<T> =
+	| { status: 'idle'; latest?: never }
+	| { status: 'loading'; latest?: T }
+	| { status: 'success'; latest: T }
+	| { status: 'error'; latest?: T; message: string }
+
+type RefreshStatus = RefreshState<unknown>['status']
 
 const GATEWAY_PANEL_ID = 'nutstore-llm-gateway-panel'
 
@@ -106,16 +112,13 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	private readonly moduleScope
 	private readonly gateway
 	private activeTab: NutstoreLlmGatewayTab = 'usage'
-	private usage: NutstoreLlmGatewayUsage | null = null
-	private usageError: string | null = null
-	private usageLoading = false
-	private usageLoaded = false
-	private usageRefreshStatus: RefreshStatus = 'idle'
-	private usageUpdatedAt: number | null = null
-	private modelRefreshStatus: RefreshStatus = 'idle'
-	private modelRefreshError: string | null = null
-	private modelDiff: ModelListDiff | null = null
-	private modelsUpdatedAt: number | null = null
+	private usage: RefreshState<{
+		value: NutstoreLlmGatewayUsage
+		updatedAt: number
+	}> = { status: 'idle' }
+	private models: RefreshState<{ diff: ModelListDiff; updatedAt: number }> = {
+		status: 'idle',
+	}
 	private active = false
 
 	constructor(
@@ -137,7 +140,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private get isBusy() {
-		return this.usageLoading || this.modelRefreshStatus === 'loading'
+		return this.usage.status === 'loading' || this.models.status === 'loading'
 	}
 
 	private getCurrentModels(): ModelSummary[] {
@@ -157,11 +160,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			return
 		}
 		this.activeTab = tab
-		if (tab === 'usage' && !this.usageLoaded) {
-			void this.loadUsage()
-		} else {
-			this.render()
-		}
+		this.render()
 		this.focusTab(tab)
 	}
 
@@ -191,74 +190,70 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private async loadUsage() {
-		if (this.isBusy) {
-			return
-		}
-		this.usageLoading = true
-		this.usageError = null
-		this.usageRefreshStatus = 'loading'
+		if (this.isBusy) return
+		const { latest } = this.usage
+		this.usage = { status: 'loading', latest }
 		this.render()
 		try {
-			this.usage = await this.gateway.getUsage()
-			this.usageLoaded = true
-			this.usageUpdatedAt = Date.now()
-			this.usageRefreshStatus = 'success'
+			const value = await this.gateway.getUsage()
+			this.usage = {
+				status: 'success',
+				latest: { value, updatedAt: Date.now() },
+			}
 		} catch (error) {
 			if (this.moduleScope.signal.aborted) return
-			this.usageLoaded = true
-			this.usageError =
-				error instanceof Error
-					? error.message
-					: i18n.t('settings.ai.nutstoreLlmGateway.usage.loadFailed')
-			this.usageRefreshStatus = 'error'
-		} finally {
-			this.usageLoading = false
-			if (this.active) {
-				this.render()
+			this.usage = {
+				status: 'error',
+				latest,
+				message:
+					error instanceof Error
+						? error.message
+						: i18n.t('settings.ai.nutstoreLlmGateway.usage.loadFailed'),
 			}
 		}
+		this.render()
 	}
 
 	private async updateModels() {
-		if (this.isBusy) {
-			return
-		}
+		if (this.isBusy) return
 		const previousModels = this.getCurrentModels()
-		this.modelRefreshStatus = 'loading'
-		this.modelRefreshError = null
-		this.modelDiff = null
+		let { latest } = this.models
+		this.models = { status: 'loading', latest }
 		this.render()
 		try {
 			const refreshed = await this.gateway.refreshModels({
 				removeOnAuthError: true,
 			})
 			if (refreshed) {
-				const diff = compareModels(previousModels, this.getCurrentModels())
-				this.modelDiff = diff.added.length || diff.removed.length ? diff : null
-				this.modelsUpdatedAt = Date.now()
+				latest = {
+					diff: compareModels(previousModels, this.getCurrentModels()),
+					updatedAt: Date.now(),
+				}
 			}
 			await this.onModelsUpdated()
-			if (!refreshed) {
-				this.modelRefreshStatus = 'error'
-				this.modelRefreshError = i18n.t(
-					'settings.ai.nutstoreLlmGateway.errors.authorizationRequired',
-				)
-				return
-			}
-			this.modelRefreshStatus = 'success'
+			this.models =
+				refreshed && latest
+					? { status: 'success', latest }
+					: {
+							status: 'error',
+							latest,
+							message: i18n.t(
+								'settings.ai.nutstoreLlmGateway.errors.authorizationRequired',
+							),
+						}
 		} catch (error) {
 			if (this.moduleScope.signal.aborted) return
 			logger.error(error)
-			this.modelRefreshStatus = 'error'
-			this.modelRefreshError =
-				error instanceof Error
-					? error.message
-					: i18n.t('settings.ai.nutstoreLlmGateway.errors.refreshFailed')
-		} finally {
-			if (this.active) {
-				this.render()
+			this.models = {
+				status: 'error',
+				latest,
+				message:
+					error instanceof Error
+						? error.message
+						: i18n.t('settings.ai.nutstoreLlmGateway.errors.refreshFailed'),
 			}
 		}
+		this.render()
 	}
 
 	private render() {
@@ -277,8 +272,8 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		tabList.setAttribute('role', 'tablist')
 		this.titleEl.id ||= createId('accessible-label')
 		tabList.setAttribute('aria-labelledby', this.titleEl.id)
-		this.renderTab(tabList, 'usage', 'usage')
-		this.renderTab(tabList, 'models', 'models')
+		this.renderTab(tabList, 'usage')
+		this.renderTab(tabList, 'models')
 
 		const panel = container.createDiv({
 			cls: ':uno: flex flex-1 flex-col min-w-0 min-h-0 gap-3.5 overflow-y-auto overscroll-contain',
@@ -296,14 +291,10 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 	}
 
-	private renderTab(
-		parent: HTMLElement,
-		tab: NutstoreLlmGatewayTab,
-		label: 'models' | 'usage',
-	) {
+	private renderTab(parent: HTMLElement, tab: NutstoreLlmGatewayTab) {
 		const selected = this.activeTab === tab
 		const button = new ButtonComponent(parent)
-			.setButtonText(i18n.t(`settings.ai.nutstoreLlmGateway.tabs.${label}`))
+			.setButtonText(i18n.t(`settings.ai.nutstoreLlmGateway.tabs.${tab}`))
 			.setDisabled(this.isBusy && !selected)
 			.onClick(() => this.selectTab(tab))
 		button.buttonEl.addClass('nutstore-llm-gateway__tab')
@@ -329,7 +320,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		this.renderPanelHeading(
 			toolbar,
 			i18n.t('settings.ai.nutstoreLlmGateway.models.available'),
-			this.modelsUpdatedAt,
+			this.models.latest?.updatedAt,
 			'settings.ai.nutstoreLlmGateway.models.updatedAt',
 			models.length,
 		)
@@ -338,21 +329,23 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		})
 		const refreshButton = new ButtonComponent(actions)
 			.setButtonText(this.getModelRefreshButtonText())
-			.setIcon(this.getRefreshIcon(this.modelRefreshStatus, 'refresh-cw'))
+			.setIcon(this.getRefreshIcon(this.models.status, 'refresh-cw'))
 			.setDisabled(this.isBusy)
 			.onClick(() => void this.updateModels())
-		this.setRefreshButtonState(refreshButton.buttonEl, this.modelRefreshStatus)
+		this.setRefreshButtonState(refreshButton.buttonEl, this.models.status)
 
-		if (this.modelRefreshError) {
+		if (this.models.status === 'error') {
 			parent
 				.createDiv({
 					cls: ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]',
-					text: this.modelRefreshError,
+					text: this.models.message,
 				})
 				.setAttribute('role', 'alert')
 		}
-		if (this.modelDiff) {
-			this.renderModelDiff(parent, this.modelDiff)
+		if (this.models.status === 'success') {
+			const { diff } = this.models.latest
+			if (diff.added.length || diff.removed.length)
+				this.renderModelDiff(parent, diff)
 		}
 
 		if (!models.length) {
@@ -426,7 +419,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private getModelRefreshButtonText() {
-		switch (this.modelRefreshStatus) {
+		switch (this.models.status) {
 			case 'loading':
 				return i18n.t('settings.ai.nutstoreLlmGateway.usage.updatingModels')
 			case 'success':
@@ -437,7 +430,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private getUsageRefreshButtonText() {
-		switch (this.usageRefreshStatus) {
+		switch (this.usage.status) {
 			case 'loading':
 				return i18n.t('settings.ai.nutstoreLlmGateway.usage.refreshing')
 			case 'success':
@@ -529,7 +522,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	private renderPanelHeading(
 		toolbar: HTMLElement,
 		title: string,
-		updatedAt: number | null,
+		updatedAt: number | undefined,
 		updatedAtKey:
 			| 'settings.ai.nutstoreLlmGateway.usage.updatedAt'
 			| 'settings.ai.nutstoreLlmGateway.models.updatedAt',
@@ -570,7 +563,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		this.renderPanelHeading(
 			toolbar,
 			i18n.t('settings.ai.nutstoreLlmGateway.usage.overviewTitle'),
-			this.usageUpdatedAt,
+			this.usage.latest?.updatedAt,
 			'settings.ai.nutstoreLlmGateway.usage.updatedAt',
 		)
 		const actions = toolbar.createDiv({
@@ -578,50 +571,41 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		})
 		const refreshButton = new ButtonComponent(actions)
 			.setButtonText(this.getUsageRefreshButtonText())
-			.setIcon(this.getRefreshIcon(this.usageRefreshStatus, 'refresh-cw'))
+			.setIcon(this.getRefreshIcon(this.usage.status, 'refresh-cw'))
 			.setDisabled(this.isBusy)
 			.onClick(() => void this.loadUsage())
-		this.setRefreshButtonState(refreshButton.buttonEl, this.usageRefreshStatus)
+		this.setRefreshButtonState(refreshButton.buttonEl, this.usage.status)
 
-		if (this.usageError && !this.usage) {
+		const usage = this.usage.latest?.value
+		if (this.usage.status === 'error') {
 			parent
 				.createDiv({
-					cls: ':uno: p-4 text-[var(--text-error)] text-center',
-					text: this.usageError,
+					cls: usage
+						? ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]'
+						: ':uno: p-4 text-[var(--text-error)] text-center',
+					text: this.usage.message,
 				})
 				.setAttribute('role', 'alert')
-			return
 		}
-		if (!this.usage && this.usageLoading) {
+		if (!usage && this.usage.status === 'loading') {
 			parent.createDiv({
 				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.loading'),
 			})
-			return
 		}
-		if (!this.usage) {
-			return
-		}
-		if (this.usageError) {
-			parent
-				.createDiv({
-					cls: ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]',
-					text: this.usageError,
-				})
-				.setAttribute('role', 'alert')
-		}
+		if (!usage) return
 
-		const creditUsage = this.usage.credit_usage
+		const creditUsage = usage.credit_usage
 		const grantPackages = creditUsage?.grant_packages?.filter(
 			(creditPackage) => creditPackage.status === 'active',
 		)
 		const topupPackages = creditUsage?.topup_packages?.filter(
 			(creditPackage) => creditPackage.status === 'active',
 		)
-		const hasAvailableCredit = typeof this.usage.available_credit === 'number'
+		const hasAvailableCredit = typeof usage.available_credit === 'number'
 		const hasUsage =
 			hasAvailableCredit ||
-			!!this.usage.unbilled_requests ||
+			!!usage.unbilled_requests ||
 			!!creditUsage?.monthly ||
 			(grantPackages?.length ?? 0) > 0 ||
 			(topupPackages?.length ?? 0) > 0
@@ -646,18 +630,18 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			})
 			summary.createDiv({
 				cls: ':uno: text-[var(--interactive-accent)] text-size-[var(--font-ui-large)] font-bold',
-				text: formatNumber(this.usage.available_credit!),
+				text: formatNumber(usage.available_credit!),
 			})
 		}
 		const details = overview.createDiv({
 			cls: ':uno: nutstore-llm-usage__details flex flex-col',
 		})
-		if (this.usage.unbilled_requests) {
+		if (usage.unbilled_requests) {
 			const section = this.createSection(
 				details,
 				i18n.t('settings.ai.nutstoreLlmGateway.usage.requestLimit'),
 			)
-			this.renderWindow(section, this.usage.unbilled_requests)
+			this.renderWindow(section, usage.unbilled_requests)
 		}
 		if (creditUsage?.monthly) {
 			const section = this.createSection(
