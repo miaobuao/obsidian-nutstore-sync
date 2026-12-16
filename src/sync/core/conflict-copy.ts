@@ -27,49 +27,74 @@ import { getPathCollisionKey } from './path-collisions'
 import { allowsConflictCopy } from './path-classifier'
 
 const COPY_HASH_LENGTH = 8
-const COPY_SUFFIX_PATTERN = `\\.conflict-([0-9a-f]{${COPY_HASH_LENGTH}})`
-const COPY_SUFFIX = new RegExp(`(?:${COPY_SUFFIX_PATTERN})+$`, 'i')
+const NUTSTORE_COPY_SUFFIX =
+	/^(.+)-(NSConflict\d*|冲突\d*|conflict\d*)((?:-.*)?)$/i
+const NUTSTORE_FINGERPRINT_SUFFIX = /^NSConflict-([0-9a-f]{8})$/i
 
 export interface ParsedConflictCopyPath {
 	originalPath: string
-	hash: string
+	label: string
+	/** Present only when the suffix is exactly NSConflict-<hash8>. */
+	hash?: string
 }
 
-function splitCopyName(path: string) {
+function withPathName(path: string, name: string): string {
+	const dir = dirname(path)
+	return dir === '.' || dir === '' ? name : join(dir, name)
+}
+
+function splitFileName(path: string) {
 	const name = basename(path)
-	const extension = COPY_SUFFIX.test(name) ? '' : extname(name)
-	return { stem: name.slice(0, name.length - extension.length), extension }
+	const extension = extname(name)
+	return {
+		stem: name.slice(0, name.length - extension.length),
+		extension,
+	}
 }
 
 export function buildConflictCopyPath(
 	originalPath: string,
 	contentHashHex: string,
 ): string {
-	const { stem, extension } = splitCopyName(originalPath)
-	const suffix = `.conflict-${contentHashHex.slice(0, COPY_HASH_LENGTH).toLowerCase()}`
-	return join(
-		dirname(originalPath),
-		`${stem.replace(COPY_SUFFIX, '')}${suffix}${extension}`,
-	)
+	const { stem, extension } = splitFileName(originalPath)
+	const hash = contentHashHex.slice(0, COPY_HASH_LENGTH).toLowerCase()
+	return withPathName(originalPath, `${stem}-NSConflict-${hash}${extension}`)
 }
 
 export function parseConflictCopyPath(
 	path: string,
 ): ParsedConflictCopyPath | null {
-	const { stem, extension } = splitCopyName(path)
-	const suffixMatch = COPY_SUFFIX.exec(stem)
-	if (!suffixMatch) return null
-	const originalStem = stem.slice(0, suffixMatch.index)
+	const { stem, extension } = splitFileName(path)
+	const match = NUTSTORE_COPY_SUFFIX.exec(stem)
+	if (!match) return null
+	const [, originalStem, marker, trailing] = match
 	if (!originalStem) return null
-	const dir = dirname(path)
-	const originalName = `${originalStem}${extension}`
-	const originalPath =
-		dir === '.' || dir === '' ? originalName : join(dir, originalName)
-	return { originalPath, hash: suffixMatch[1].toLowerCase() }
+	const label = `${marker}${trailing ?? ''}`
+	const fingerprint = NUTSTORE_FINGERPRINT_SUFFIX.exec(label)
+	return {
+		originalPath: withPathName(path, `${originalStem}${extension}`),
+		label,
+		...(fingerprint ? { hash: fingerprint[1].toLowerCase() } : {}),
+	}
 }
 
+/**
+ * Structural parse only. Conflict copies without the exact plugin fingerprint
+ * suffix carry variable Nutstore client metadata, so callers with filesystem
+ * access must use resolveConflictCopyPath to require the original sibling.
+ */
 export function isConflictCopyPath(path: string): boolean {
 	return parseConflictCopyPath(path) !== null
+}
+
+export function resolveConflictCopyPath(
+	path: string,
+	hasOriginal: (originalPath: string) => boolean,
+): ParsedConflictCopyPath | null {
+	const parsed = parseConflictCopyPath(path)
+	if (!parsed) return null
+	if (!hasOriginal(parsed.originalPath) && !parsed.hash) return null
+	return parsed
 }
 
 export function matchesConflictCopyHash(

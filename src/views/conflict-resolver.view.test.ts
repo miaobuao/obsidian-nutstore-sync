@@ -334,32 +334,122 @@ describe('ConflictResolverView', () => {
 		await f.view.onClose()
 	})
 
-	it.each([
-		{ suffix: 'draft', showWarning: false },
-		{ suffix: '0123abcd', showWarning: true },
-	])(
-		'never offers to delete an ordinary note named with conflict-$suffix',
-		async ({ suffix, showWarning }) => {
+	it.each(['draft', '0123abcd'])(
+		'ignores legacy .conflict-%s filenames',
+		async (suffix) => {
 			const f = createViewFixture()
 			f.seedFile('笔记/提纲 🌿.md', '提纲 📘')
 			const path = `笔记/提纲 🌿.conflict-${suffix}.md`
 			f.seedFile(path, '普通草稿 📝')
 			await f.view.onOpen()
 			await vi.waitFor(() =>
-				expect(f.view.contentEl.textContent).toContain(
-					showWarning ? 'Open it to review it manually.' : 'No conflicts',
-				),
+				expect(f.view.contentEl.textContent).toContain('No conflicts'),
 			)
 			expect(findButton(f.view, 'Keep Current')).toBeUndefined()
 			expect(findButton(f.view, 'Keep Copy')).toBeUndefined()
 			expect(findButton(f.view, 'Move to Trash')).toBeUndefined()
 			expect(f.view.contentEl.querySelectorAll('.ncr-list-item')).toHaveLength(
-				showWarning ? 1 : 0,
+				0,
 			)
 			expect(f.fileText(path)).toBe('普通草稿 📝')
 			await f.view.onClose()
 		},
 	)
+
+	it('blocks an orphan fingerprinted copy whose bytes do not match its hash', async () => {
+		const f = createViewFixture()
+		const path = '笔记/提纲 🌿-NSConflict-0123abcd.md'
+		f.seedFile(path, '普通草稿 📝')
+		await f.view.onOpen()
+		await vi.waitFor(() =>
+			expect(f.view.contentEl.textContent).toContain(
+				'Open it to review it manually.',
+			),
+		)
+		expect(findButton(f.view, 'Restore Original')).toBeUndefined()
+		expect(findButton(f.view, 'Move to Trash')).toBeUndefined()
+		expect(f.view.contentEl.querySelectorAll('.ncr-list-item')).toHaveLength(1)
+		expect(f.fileText(path)).toBe('普通草稿 📝')
+		await f.view.onClose()
+	})
+
+	it('treats a mismatched fingerprinted copy as a normal conflict copy when the original exists', async () => {
+		const f = createViewFixture()
+		const path = '笔记/条目 🌿.md'
+		f.seedFile(path, '当前内容 📘')
+		const wrongHash = (await sha256Hex(encode('另一份旧内容 🌱'))).slice(0, 8)
+		const copyPath = `笔记/条目 🌿-NSConflict-${wrongHash}.md`
+		const copy = f.seedFile(copyPath, '传入内容 🧾')
+
+		await f.view.onOpen()
+		await vi.waitFor(() =>
+			expect(findButton(f.view, 'Keep Copy')).toBeDefined(),
+		)
+		expect(
+			f.view.contentEl.textContent?.includes('Open it to review it manually.'),
+		).toBe(false)
+		findButton(f.view, 'Keep Copy')!.click()
+		await vi.waitFor(() => expect(f.trashedPaths).toEqual([copy.path]))
+		expect(f.fileText(path)).toBe('传入内容 🧾')
+		await f.view.onClose()
+	})
+
+	it('resolves Nutstore client conflict copies with shared-folder and device suffixes', async () => {
+		const f = createViewFixture()
+		const path = '笔记/方案 🚀.md'
+		f.seedFile(path, '标题 🌿\n当前内容 📘\n尾行')
+		const first = f.seedFile(
+			'笔记/方案 🚀-NSConflict-成员甲.md',
+			'标题 🌿\n传入内容 🧾\n尾行',
+		)
+		const second = f.seedFile(
+			'笔记/方案 🚀-冲突2514-成员乙-Win10.md',
+			'标题 🌿\n另一内容 🎨\n尾行',
+			1_700_000_100_000,
+		)
+
+		await f.view.onOpen()
+		await vi.waitFor(() => expect(findButton(f.view, 'Save')).toBeDefined())
+		expect(f.view.contentEl.querySelectorAll('.ncr-list-item')).toHaveLength(1)
+		expect(f.view.contentEl.textContent).toContain('方案 🚀.md')
+
+		const tabs = Array.from(
+			f.view.contentEl.querySelectorAll<HTMLButtonElement>('.ncr-copy-tab'),
+		)
+		expect(tabs).toHaveLength(2)
+		expect(tabs[0].textContent).toContain('#1 · 冲突2514-成员乙-Win10')
+		expect(tabs[1].textContent).toContain('#2 · NSConflict-成员甲')
+
+		tabs[1].click()
+		await vi.waitFor(() =>
+			expect(f.view.contentEl.textContent).toContain('传入内容 🧾'),
+		)
+		expect(
+			f.view.contentEl.textContent?.includes('Open it to review it manually.'),
+		).toBe(false)
+		findButton(f.view, 'Keep Copy')!.click()
+		await vi.waitFor(() => expect(f.trashedPaths).toEqual([first.path]))
+		expect(f.fileText(path)).toBe('标题 🌿\n传入内容 🧾\n尾行')
+		expect(f.fileText(second.path)).toBe('标题 🌿\n另一内容 🎨\n尾行')
+
+		await f.view.onClose()
+	})
+
+	it('does not treat standalone Nutstore-like filenames as conflict copies', async () => {
+		const f = createViewFixture()
+		f.seedFile('笔记/条目 🌿-冲突.md', '普通草稿 📝')
+		f.seedFile('笔记/条目 🌿-NSConflictX.md', '普通草稿 📝')
+
+		await f.view.onOpen()
+		await vi.waitFor(() =>
+			expect(f.view.contentEl.textContent).toContain('No conflicts'),
+		)
+		expect(findButton(f.view, 'Keep Current')).toBeUndefined()
+		expect(findButton(f.view, 'Keep Copy')).toBeUndefined()
+		expect(f.view.contentEl.querySelectorAll('.ncr-list-item')).toHaveLength(0)
+
+		await f.view.onClose()
+	})
 
 	it('does not trash a copy edited during the original write even when its stat stays the same', async () => {
 		const f = createViewFixture()
@@ -377,9 +467,7 @@ describe('ConflictResolverView', () => {
 		)
 		findButton(f.view, 'Keep Copy')!.click()
 		await vi.waitFor(() =>
-			expect(f.view.contentEl.textContent).toContain(
-				'Open it to review it manually.',
-			),
+			expect(f.view.contentEl.textContent).toContain('新版批注 🧾'),
 		)
 		expect(f.fileText(path)).toBe('本地版本 🌱')
 		expect(f.fileText(copy.path)).toBe('新版批注 🧾')

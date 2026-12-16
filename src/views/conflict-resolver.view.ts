@@ -28,9 +28,10 @@ import {
 import { SyncLocalState } from '~/storage/sync-state'
 import { SyncRecord } from '~/storage/sync-record'
 import {
-	isConflictCopyPath,
 	matchesConflictCopyHash,
 	parseConflictCopyPath,
+	resolveConflictCopyPath,
+	type ParsedConflictCopyPath,
 } from '~/sync/core/conflict-copy'
 import {
 	buildConflictCopyDocument,
@@ -75,7 +76,7 @@ interface CopyGroupRecord {
 	originalFile: TFile | null
 	copies: Array<{
 		file: TFile
-		hash: string
+		source: ParsedConflictCopyPath
 		mtime: number
 		size: number
 	}>
@@ -115,6 +116,15 @@ function decodeStrictUtf8(buffer: ArrayBuffer): string | null {
 		return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
 	} catch {
 		return null
+	}
+}
+
+function copyTabItem(copy: CopyGroupRecord['copies'][number]): CopyTabItem {
+	return {
+		path: copy.file.path,
+		label: copy.source.label,
+		mtime: copy.mtime,
+		size: copy.size,
 	}
 }
 
@@ -479,18 +489,27 @@ export default class ConflictResolverView extends ItemView {
 	private buildCopyGroups(): {
 		copyRecords: Map<string, CopyGroupRecord>
 		copyOriginalPaths: Set<string>
+		copyFilePaths: Set<string>
 	} {
 		const vault = this.plugin.app.vault
 		const files = vault.getFiles()
+		const filePaths = new Set(files.map((file) => file.path))
 		const grouped = new Map<
 			string,
-			Array<{ file: TFile; hash: string; mtime: number; size: number }>
+			Array<{
+				file: TFile
+				source: ParsedConflictCopyPath
+				mtime: number
+				size: number
+			}>
 		>()
 
 		for (let i = 0; i < files.length; i += 1) {
 			const file = files[i]
 			if (!allowsConflictCopy(file.path, vault.configDir)) continue
-			const parsed = parseConflictCopyPath(file.path)
+			const parsed = resolveConflictCopyPath(file.path, (originalPath) =>
+				filePaths.has(originalPath),
+			)
 			if (!parsed) continue
 			let list = grouped.get(parsed.originalPath)
 			if (!list) {
@@ -499,7 +518,7 @@ export default class ConflictResolverView extends ItemView {
 			}
 			list.push({
 				file,
-				hash: parsed.hash,
+				source: parsed,
 				mtime: file.stat.mtime,
 				size: file.stat.size,
 			})
@@ -507,6 +526,7 @@ export default class ConflictResolverView extends ItemView {
 
 		const copyRecords = new Map<string, CopyGroupRecord>()
 		const copyOriginalPaths = new Set<string>()
+		const copyFilePaths = new Set<string>()
 
 		const sortedOriginalPaths = Array.from(grouped.keys()).sort((a, b) =>
 			a.localeCompare(b),
@@ -514,6 +534,7 @@ export default class ConflictResolverView extends ItemView {
 		for (const originalPath of sortedOriginalPaths) {
 			copyOriginalPaths.add(originalPath)
 			const copies = grouped.get(originalPath)!
+			for (const copy of copies) copyFilePaths.add(copy.file.path)
 			copies.sort((a, b) => {
 				if (b.mtime !== a.mtime) return b.mtime - a.mtime
 				return a.file.path.localeCompare(b.file.path)
@@ -531,7 +552,7 @@ export default class ConflictResolverView extends ItemView {
 			})
 		}
 
-		return { copyRecords, copyOriginalPaths }
+		return { copyRecords, copyOriginalPaths, copyFilePaths }
 	}
 
 	private rebuildItemsFromRecords(
@@ -608,7 +629,8 @@ export default class ConflictResolverView extends ItemView {
 		this.pendingRefreshAfterMutate = false
 
 		const generation = ++this.scanGeneration
-		const { copyRecords, copyOriginalPaths } = this.buildCopyGroups()
+		const { copyRecords, copyOriginalPaths, copyFilePaths } =
+			this.buildCopyGroups()
 		const markerRecords = new Map<string, MarkerRecord>()
 
 		// Seed marker records already known in cache immediately.
@@ -625,7 +647,7 @@ export default class ConflictResolverView extends ItemView {
 			const file = vaultFiles[i]
 			seenPaths.add(file.path)
 			if (!allowsConflictCopy(file.path, vault.configDir)) continue
-			if (isConflictCopyPath(file.path) || copyOriginalPaths.has(file.path)) {
+			if (copyFilePaths.has(file.path) || copyOriginalPaths.has(file.path)) {
 				continue
 			}
 			if (!TEXT_EXTENSIONS.has(file.extension.toLowerCase())) continue
@@ -750,19 +772,14 @@ export default class ConflictResolverView extends ItemView {
 		) {
 			return
 		}
-		const nextCopies: CopyTabItem[] = record.copies.map((c) => ({
-			path: c.file.path,
-			hash: c.hash,
-			mtime: c.mtime,
-			size: c.size,
-		}))
+		const nextCopies: CopyTabItem[] = record.copies.map(copyTabItem)
 		const prevCopies = detail.copies ?? []
 		const unchanged =
 			prevCopies.length === nextCopies.length &&
 			prevCopies.every(
 				(c, idx) =>
 					c.path === nextCopies[idx].path &&
-					c.hash === nextCopies[idx].hash &&
+					c.label === nextCopies[idx].label &&
 					c.mtime === nextCopies[idx].mtime &&
 					c.size === nextCopies[idx].size,
 			)
@@ -1002,13 +1019,12 @@ export default class ConflictResolverView extends ItemView {
 
 			const latestRecord = this.records.get(id)
 			const tabSource = latestRecord?.kind === 'copy' ? latestRecord : record
-			const copyTabs: CopyTabItem[] = tabSource.copies.map((c) => ({
-				path: c.file.path,
-				hash: c.hash,
-				mtime: c.mtime,
-				size: c.size,
-			}))
-			if (!matchesConflictCopyHash(selectedCopy.hash, copyDigest)) {
+			const copyTabs: CopyTabItem[] = tabSource.copies.map(copyTabItem)
+			if (
+				!originalFile &&
+				selectedCopy.source.hash &&
+				!matchesConflictCopyHash(selectedCopy.source.hash, copyDigest)
+			) {
 				this.detail = {
 					kind: 'unverified-copy',
 					id,

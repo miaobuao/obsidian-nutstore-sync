@@ -1308,7 +1308,7 @@
 			"image": "图片",
 			"binary": "二进制"
 		},
-		"copyTab": "#{{index}} · {{hash}}",
+		"copyTab": "#{{index}} · {{label}}",
 		"progress": "{{resolved}} / {{total}}",
 		"prevHunk": "上一处冲突",
 		"nextHunk": "下一处冲突",

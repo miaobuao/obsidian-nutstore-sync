@@ -1308,7 +1308,7 @@
 			"image": "Image",
 			"binary": "Binary"
 		},
-		"copyTab": "#{{index}} · {{hash}}",
+		"copyTab": "#{{index}} · {{label}}",
 		"progress": "{{resolved}} / {{total}}",
 		"prevHunk": "Previous conflict",
 		"nextHunk": "Next conflict",

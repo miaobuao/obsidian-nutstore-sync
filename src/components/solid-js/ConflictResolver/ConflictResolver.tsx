@@ -140,7 +140,7 @@ function CopyTabs(props: {
 							<span>
 								{t('conflictResolver.copyTab', {
 									index: index() + 1,
-									hash: copy.hash.slice(0, 8),
+									label: copy.label,
 								})}
 							</span>
 							<Show when={copy.mtime > 0}>

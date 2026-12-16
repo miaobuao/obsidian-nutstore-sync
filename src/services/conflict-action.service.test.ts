@@ -126,7 +126,7 @@ describe('ConflictActionService', () => {
 		try {
 			const f = createFixture()
 			const original = f.seed('folder/doc.md', 'clean text')
-			const copy = f.seed('folder/doc.conflict-abcd1234.md', 'copy text')
+			const copy = f.seed('folder/doc-NSConflict-abcd1234.md', 'copy text')
 
 			const view = f.openMarkdownView(original)
 			await flushMicrotasks(6)
@@ -141,6 +141,39 @@ describe('ConflictActionService', () => {
 			f.files.delete(copy.path)
 			view.file = original
 			f.vault.trigger('delete', copy)
+			await vi.advanceTimersByTimeAsync(250)
+			await flushMicrotasks(6)
+			expect(viewActionButtons(view)).toHaveLength(0)
+
+			f.service.onunload()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('shows action for a Nutstore conflict copy only while its original exists', async () => {
+		vi.useFakeTimers()
+		try {
+			const f = createFixture()
+			const standalone = f.seed('笔记/条目 🌿-冲突.md', '普通文档 📝')
+			const view = f.openMarkdownView(standalone)
+			await flushMicrotasks(6)
+			expect(viewActionButtons(view)).toHaveLength(0)
+
+			const original = f.seed('笔记/方案 🚀.md', '当前文案 🌱')
+			const copy = f.seed('笔记/方案 🚀-NSConflict-成员甲.md', '副本文案 📘')
+			view.file = original
+			f.workspace.trigger('file-open', original)
+			await flushMicrotasks(6)
+			expect(viewActionButtons(view)).toHaveLength(1)
+
+			view.file = copy
+			f.workspace.trigger('file-open', copy)
+			await flushMicrotasks(6)
+			expect(viewActionButtons(view)).toHaveLength(1)
+
+			f.files.delete(original.path)
+			f.vault.trigger('delete', original)
 			await vi.advanceTimersByTimeAsync(250)
 			await flushMicrotasks(6)
 			expect(viewActionButtons(view)).toHaveLength(0)
@@ -169,7 +202,7 @@ describe('ConflictActionService', () => {
 		const f = createFixture()
 		const clean = f.seed('clean.md', 'plain')
 		const target = f.seed('target.md', 'plain')
-		const copy = f.seed('target.conflict-1234abcd.md', 'copy')
+		const copy = f.seed('target-NSConflict-1234abcd.md', 'copy')
 
 		type TestMenuItems = {
 			items: Array<{ onClick?: (evt: MouseEvent) => void }>

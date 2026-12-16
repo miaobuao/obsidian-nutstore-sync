@@ -57,13 +57,13 @@ function mountView(overrides: Partial<ConflictResolverProps> = {}) {
 			copyMeta: { size: 44, mtime: 1_700_000_100_000 },
 			copies: [
 				{
-					path: 'notes/示例 🌱.conflict-1234abcd.md',
-					hash: '1234abcd',
+					path: 'notes/示例 🌱-NSConflict-1234abcd.md',
+					label: '1234abcd',
 					mtime: 1_700_000_100_000,
 					size: 44,
 				},
 			],
-			selectedCopyPath: 'notes/示例 🌱.conflict-1234abcd.md',
+			selectedCopyPath: 'notes/示例 🌱-NSConflict-1234abcd.md',
 		},
 		scanning: false,
 		busy: false,
@@ -217,13 +217,13 @@ describe('ConflictResolver UI', () => {
 			copyMeta: { size: 52, mtime: 1_700_000_100_000 },
 			copies: [
 				{
-					path: 'notes/多处冲突.conflict-11111111.md',
-					hash: '11111111',
+					path: 'notes/多处冲突-NSConflict-11111111.md',
+					label: '11111111',
 					mtime: 1_700_000_100_000,
 					size: 52,
 				},
 			],
-			selectedCopyPath: 'notes/多处冲突.conflict-11111111.md',
+			selectedCopyPath: 'notes/多处冲突-NSConflict-11111111.md',
 		}
 
 		const { host, props } = mountView({
@@ -279,8 +279,8 @@ describe('ConflictResolver UI', () => {
 				copies: [
 					...initialDetail.copies!,
 					{
-						path: 'notes/多处冲突.conflict-22222222.md',
-						hash: '22222222',
+						path: 'notes/多处冲突-NSConflict-22222222.md',
+						label: '22222222',
 						mtime: 1_700_000_200_000,
 						size: 55,
 					},
@@ -290,7 +290,10 @@ describe('ConflictResolver UI', () => {
 		await flushMicrotasks(4)
 		// Choice on hunk-0 must survive the copy-tab refresh, and 2 tabs must appear.
 		expect(host.querySelectorAll('.ncr-hunk-resolved')).toHaveLength(1)
-		expect(host.querySelectorAll('.ncr-copy-tab')).toHaveLength(2)
+		const tabs = host.querySelectorAll('.ncr-copy-tab')
+		expect(tabs).toHaveLength(2)
+		expect(tabs[0].textContent).toContain('#1 · 11111111')
+		expect(tabs[1].textContent).toContain('#2 · 22222222')
 	})
 
 	it('shows a single empty state without the list sidebar when there are no conflicts', async () => {
@@ -326,13 +329,13 @@ describe('ConflictResolver UI', () => {
 				copyMeta: { size: 12, mtime: 1_700_000_100_000 },
 				copies: [
 					{
-						path: 'notes/示例 🌱.conflict-1234abcd.md',
-						hash: '1234abcd',
+						path: 'notes/示例 🌱-NSConflict-1234abcd.md',
+						label: '1234abcd',
 						mtime: 1_700_000_100_000,
 						size: 12,
 					},
 				],
-				selectedCopyPath: 'notes/示例 🌱.conflict-1234abcd.md',
+				selectedCopyPath: 'notes/示例 🌱-NSConflict-1234abcd.md',
 			},
 		})
 		await flushMicrotasks(6)
@@ -415,18 +418,18 @@ describe('ConflictResolver UI', () => {
 			id: 'copy:notes/pic.png',
 			path: 'notes/pic.png',
 			currentUrl: 'app://local/pic.png',
-			copyUrl: 'app://local/pic.conflict-1234abcd.png',
+			copyUrl: 'app://local/pic-NSConflict-1234abcd.png',
 			currentMeta: { size: 100, mtime: 1_700_000_000_000 },
 			copyMeta: { size: 200, mtime: 1_700_000_100_000 },
 			copies: [
 				{
-					path: 'notes/pic.conflict-1234abcd.png',
-					hash: '1234abcd',
+					path: 'notes/pic-NSConflict-1234abcd.png',
+					label: '1234abcd',
 					mtime: 1_700_000_100_000,
 					size: 200,
 				},
 			],
-			selectedCopyPath: 'notes/pic.conflict-1234abcd.png',
+			selectedCopyPath: 'notes/pic-NSConflict-1234abcd.png',
 		}
 		controller!.update({
 			...props,
@@ -458,7 +461,7 @@ describe('ConflictResolver UI', () => {
 			onKeepCopy,
 			detail: {
 				...imageDetail,
-				selectedCopyPath: 'notes/pic.conflict-9999zzzz.png',
+				selectedCopyPath: 'notes/pic-NSConflict-9999zzzz.png',
 			},
 		})
 		await flushMicrotasks(2)
@@ -563,7 +566,7 @@ describe('ConflictResolver UI', () => {
 					currentMeta: { size: 10, mtime: 1_700_000_000_000 },
 					copyMeta: { size: 12, mtime: 1_700_000_100_000 },
 					copies: [],
-					selectedCopyPath: 'notes/示例 🌱.conflict-1234abcd.md',
+					selectedCopyPath: 'notes/示例 🌱-NSConflict-1234abcd.md',
 				},
 			})
 			await flushMicrotasks(4)
@@ -596,7 +599,7 @@ describe('ConflictResolver UI', () => {
 				currentMeta: { size: 10, mtime: 1_700_000_000_000 },
 				copyMeta: { size: 12, mtime: 1_700_000_100_000 },
 				copies: [],
-				selectedCopyPath: 'notes/示例 🌱.conflict-1234abcd.md',
+				selectedCopyPath: 'notes/示例 🌱-NSConflict-1234abcd.md',
 			}
 			const { host, props } = mountView({
 				selectedId: 'copy:notes/示例 🌱.md',

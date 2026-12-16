@@ -3,8 +3,8 @@ import { MarkdownView, TFile, type EventRef } from 'obsidian'
 import i18n from '~/i18n'
 import type NutstorePlugin from '~/index'
 import {
-	isConflictCopyPath,
 	parseConflictCopyPath,
+	resolveConflictCopyPath,
 } from '~/sync/core/conflict-copy'
 import { MAX_MARKER_INSPECT_BYTES } from '~/sync/core/conflict-document'
 import { allowsConflictCopy } from '~/sync/core/path-classifier'
@@ -31,9 +31,12 @@ export default class ConflictActionService extends BaseService {
 		const activePath =
 			this.plugin.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path
 		if (!activePath) return false
+		const activeOriginalPath = parseConflictCopyPath(activePath)?.originalPath
 		const relates = (candidate: string | undefined) => {
 			if (!candidate) return false
-			if (candidate === activePath) return true
+			if (candidate === activePath || candidate === activeOriginalPath) {
+				return true
+			}
 			return parseConflictCopyPath(candidate)?.originalPath === activePath
 		}
 		return relates(filePath) || relates(oldPath)
@@ -125,10 +128,12 @@ export default class ConflictActionService extends BaseService {
 	private hasCopyConflict(file: TFile): boolean {
 		const configDir = this.plugin.app.vault.configDir
 		if (!allowsConflictCopy(file.path, configDir)) return false
-		if (isConflictCopyPath(file.path)) return true
 		const files = this.plugin.app.vault.getFiles()
+		const filePaths = new Set(files.map((entry) => entry.path))
+		const hasOriginal = (originalPath: string) => filePaths.has(originalPath)
+		if (resolveConflictCopyPath(file.path, hasOriginal)) return true
 		for (let i = 0; i < files.length; i += 1) {
-			const parsed = parseConflictCopyPath(files[i].path)
+			const parsed = resolveConflictCopyPath(files[i].path, hasOriginal)
 			if (parsed && parsed.originalPath === file.path) {
 				return true
 			}

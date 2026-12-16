@@ -106,16 +106,23 @@ known common state. The selected strategy applies to that file.
 - **Server priority** replaces the local copy with the cloud file.
 
 If safe merge cannot combine a vault file, including a binary file, sync saves
-and verifies the local version on both sides as `<name>.conflict-<hash8>.<ext>`
-before placing the cloud version at the original path. The original is not
-renamed. Configuration, plugin, theme, and chat files never get conflict copies;
-if an automatic merge is unavailable or unsafe, the file is reported as failed
-and both versions stay unchanged. Files over the size limit are skipped.
+and verifies the local version on both sides as
+`<name>-NSConflict-<hash8>.<ext>` before placing the cloud version at the
+original path. The original is not renamed. Configuration, plugin, theme, and
+chat files never get conflict copies; if an automatic merge is unavailable or
+unsafe, the file is reported as failed and both versions stay unchanged. Files
+over the size limit are skipped.
 
 The resolver keeps independent text edits from both versions when this device
 has the common base for the exact pair. Otherwise it compares the two files
-directly. If a copy's bytes no longer match its filename hash, the resolver
-leaves it untouched so it can be reviewed manually.
+directly. It groups Nutstore-style conflict copies (`-NSConflict`, `-冲突`, and
+`-conflict` suffixes, including shared-folder/device suffixes) with their
+original sibling and uses the same compare, keep, and trash flow. For
+`-NSConflict-<hash8>` copies the fingerprint is checked against the copy bytes;
+when the original sibling exists, a mismatch still resolves as a normal
+conflict copy. Without the original, a fingerprinted copy is only offered for
+restore or trash when its bytes match the fingerprint; otherwise it stays for
+manual review.
 
 If the same path is a folder on one side and a file on the other, correct the
 layout manually before retrying. Do not promise that the plugin can merge that

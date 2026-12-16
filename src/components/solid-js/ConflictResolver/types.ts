@@ -20,7 +20,7 @@ export interface FileMetaInfo {
 
 export interface CopyTabItem {
 	path: string
-	hash: string
+	label: string
 	mtime: number
 	size: number
 }
