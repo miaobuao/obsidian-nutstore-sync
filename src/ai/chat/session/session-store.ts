@@ -48,13 +48,11 @@ export class SessionUnavailableError extends Error {
 
 export class SessionStore {
 	private persistQueues = new Map<string, Promise<void>>()
-	private metaProtectedByFutureVersion = false
 	private legacyMigrationCompleted = false
 	private preservedFutureMeta = new Map<
 		string,
 		ChatMetaSessionInfo | undefined
 	>()
-	private preservedFutureOrder: string[] = []
 	private preservedFutureActiveId?: string
 
 	constructor(
@@ -71,12 +69,9 @@ export class SessionStore {
 
 	private async readMetaFileSafe(): Promise<ChatMetaFile | null> {
 		try {
-			const meta = await this.backend.readMetaFile()
-			this.metaProtectedByFutureVersion = false
-			return meta
+			return await this.backend.readMetaFile()
 		} catch (error) {
 			if (error instanceof UnsupportedChatSchemaVersionError) {
-				this.metaProtectedByFutureVersion = true
 				logger.warn(
 					`Chat meta file uses unsupported future schemaVersion ${error.schemaVersion}; keeping on-disk file untouched`,
 				)
@@ -120,7 +115,6 @@ export class SessionStore {
 			: buildSessionIndexFromMeta(meta, diskIds)
 		if (cachedIndex) {
 			this.preservedFutureMeta.clear()
-			this.preservedFutureOrder = []
 			this.preservedFutureActiveId = undefined
 			this.state.sessionIndex = cachedIndex
 			this.state.activeSessionId =
@@ -159,9 +153,18 @@ export class SessionStore {
 		const diskIds =
 			known?.diskIds ?? new Set(await this.backend.listSessionIds())
 		const meta = known ? known.meta : await this.readMetaFileSafe()
+		const legacyOrder =
+			legacyMigration?.meta?.orderedSessionIds ??
+			legacyMigration?.index.map((item) => item.id) ??
+			[]
+		const preferredOrders =
+			legacyMigration?.migrated || !meta
+				? [legacyOrder, meta?.orderedSessionIds ?? []]
+				: [meta.orderedSessionIds, legacyOrder]
 		const validItems = new Map<string, ChatSessionIndexItem>()
 		const futureMeta = new Map<string, ChatMetaSessionInfo | undefined>()
-		for (const id of diskIds) {
+		for (const id of new Set([...preferredOrders.flat(), ...diskIds])) {
+			if (!diskIds.has(id)) continue
 			try {
 				const payload = await this.backend.readSessionFile(id)
 				const stored = decodeChatSessionFromStorage(payload.session)
@@ -182,45 +185,19 @@ export class SessionStore {
 			}
 		}
 
-		const legacyOrder =
-			legacyMigration?.meta?.orderedSessionIds ??
-			legacyMigration?.index.map((item) => item.id) ??
-			[]
-		const preferredOrders =
-			legacyMigration?.migrated || !meta
-				? [legacyOrder, meta?.orderedSessionIds ?? []]
-				: [meta.orderedSessionIds, legacyOrder]
-		const items: ChatSessionIndexItem[] = []
-		const indexedIds = new Set<string>()
-		const orderedAllIds: string[] = []
-		const seenOrderIds = new Set<string>()
-		for (const id of [...preferredOrders.flat(), ...diskIds]) {
-			if (!seenOrderIds.has(id) && (validItems.has(id) || futureMeta.has(id))) {
-				seenOrderIds.add(id)
-				orderedAllIds.push(id)
-			}
-			const item = validItems.get(id)
-			if (!item || indexedIds.has(id)) {
-				continue
-			}
-			items.push(item)
-			indexedIds.add(id)
-		}
-
 		this.preservedFutureMeta = futureMeta
-		this.preservedFutureOrder = orderedAllIds
 		this.preservedFutureActiveId =
 			meta?.activeSessionId && futureMeta.has(meta.activeSessionId)
 				? meta.activeSessionId
 				: undefined
-		this.state.sessionIndex = items
+		this.state.sessionIndex = [...validItems.values()]
 		const preferredActive =
 			legacyMigration?.migrated || !meta
 				? [legacyMigration?.meta?.activeSessionId, meta?.activeSessionId]
 				: [meta.activeSessionId, legacyMigration?.meta?.activeSessionId]
 		this.state.activeSessionId =
 			preferredActive.find((id): id is string => !!id && validItems.has(id)) ??
-			items[0]?.id
+			this.state.sessionIndex[0]?.id
 		await this.persistMetaAndIndex()
 	}
 
@@ -380,13 +357,10 @@ export class SessionStore {
 	}
 
 	async persistMetaAndIndex() {
-		if (this.metaProtectedByFutureVersion) {
-			return
-		}
 		const sessions: ChatMetaFile['sessions'] = {}
-		const currentIds = new Set<string>()
+		const orderedIds = new Set<string>()
 		for (const item of this.state.sessionIndex) {
-			currentIds.add(item.id)
+			orderedIds.add(item.id)
 			sessions[item.id] = {
 				title: item.title,
 				createdAt: item.createdAt,
@@ -394,47 +368,22 @@ export class SessionStore {
 				appId: item.appId,
 			}
 		}
-		const preservedIds = new Set<string>()
+		let activeSessionId = this.state.activeSessionId
 		for (const [id, info] of this.preservedFutureMeta) {
-			if (this.state.deletedSessionIds.has(id) || currentIds.has(id)) continue
-			preservedIds.add(id)
+			if (this.state.deletedSessionIds.has(id) || orderedIds.has(id)) continue
+			orderedIds.add(id)
 			if (info) sessions[id] = info
-		}
-		const orderedSessionIds: string[] = []
-		const seenOrder = new Set<string>()
-		for (const item of this.state.sessionIndex) {
-			if (!seenOrder.has(item.id)) {
-				seenOrder.add(item.id)
-				orderedSessionIds.push(item.id)
-			}
-		}
-		for (const id of this.preservedFutureOrder) {
-			if (preservedIds.has(id) && !seenOrder.has(id)) {
-				seenOrder.add(id)
-				orderedSessionIds.push(id)
-			}
-		}
-		for (const id of preservedIds) {
-			if (!seenOrder.has(id)) {
-				seenOrder.add(id)
-				orderedSessionIds.push(id)
-			}
+			if (id === this.preservedFutureActiveId) activeSessionId ??= id
 		}
 		const meta: ChatMetaFile = {
-			activeSessionId:
-				this.state.activeSessionId ??
-				(this.preservedFutureActiveId &&
-				preservedIds.has(this.preservedFutureActiveId)
-					? this.preservedFutureActiveId
-					: undefined),
-			orderedSessionIds,
+			activeSessionId,
+			orderedSessionIds: [...orderedIds],
 			sessions,
 		}
 		try {
 			await this.backend.writeMetaFile(meta)
 		} catch (error) {
 			if (error instanceof UnsupportedChatSchemaVersionError) {
-				this.metaProtectedByFutureVersion = true
 				logger.warn(
 					`Skipped overwriting chat meta file with unsupported future schemaVersion ${error.schemaVersion}`,
 				)

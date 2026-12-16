@@ -290,6 +290,14 @@ describe('session loading failures', () => {
 		expect(state.sessionIndex.map((item) => item.id)).toEqual([validId])
 		await store.persistMetaAndIndex()
 		expect(await app.vault.adapter.read(metaPath)).toBe(futureMetaPayload)
+
+		// A compatible file can arrive via sync without a plugin restart.
+		await app.vault.adapter.write(
+			metaPath,
+			JSON.stringify({ orderedSessionIds: [], sessions: {} }),
+		)
+		await store.persistMetaAndIndex()
+		expect((await backend.readMetaFile())?.orderedSessionIds).toEqual([validId])
 	})
 
 	it('preserves future-schema session metadata and order alongside current sessions during reconciliation', async () => {
