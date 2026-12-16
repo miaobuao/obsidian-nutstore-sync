@@ -30,7 +30,6 @@ import { stdRemotePath } from './utils/std-remote-path'
 export default class NutstorePlugin extends Plugin {
 	declare public settings: NutstoreSettings
 
-	public isSyncing: boolean = false
 	public localSettings!: NutstoreLocalSettings
 	public settingTab!: NutstoreSettingTab
 
@@ -40,21 +39,20 @@ export default class NutstorePlugin extends Plugin {
 	public readonly protocolService = new ProtocolService(this)
 	public readonly sync = new SyncModule(this)
 	public readonly ai = new AiModule(this)
-	private loaded = false
-	private unloaded = false
+	private lifecycle: 'loading' | 'ready' | 'unloaded' = 'unloaded'
 
 	async onload() {
-		this.unloaded = false
+		this.lifecycle = 'loading'
 		this.loggerService.onload()
 		await this.settingsService.onload()
-		if (this.unloaded) return
+		if (this.lifecycle !== 'loading') return
 		await this.i18nService.onload()
-		if (this.unloaded) return
+		if (this.lifecycle !== 'loading') return
 		registerChatboxAiIcon()
 		this.settingTab = new NutstoreSettingTab(this.app, this)
-		this.loaded = true
+		this.lifecycle = 'ready'
 		await this.applySettings()
-		if (this.unloaded) return
+		if (this.lifecycle !== 'ready') return
 		this.sync.registerViews()
 		this.ai.registerViews()
 		this.protocolService.onload()
@@ -63,7 +61,7 @@ export default class NutstorePlugin extends Plugin {
 
 	/** Every settings writer reconciles the same two module lifetimes. */
 	async applySettings() {
-		if (!this.loaded) return
+		if (this.lifecycle !== 'ready') return
 		await Promise.all([
 			this.sync.lifecycle.update(
 				this.localSettings.modules.sync === ModuleState.Enabled,
@@ -74,15 +72,14 @@ export default class NutstorePlugin extends Plugin {
 		])
 
 		await this.i18nService.update()
-		if (this.sync.lifecycle.active) await this.sync.scheduled.updateInterval()
+		if (this.sync.lifecycle.active) this.sync.scheduled.updateInterval()
 		if (this.ai.lifecycle.active) {
 			await this.ai.chat.handleSettingsChanged()
 		}
 	}
 
 	onunload() {
-		this.unloaded = true
-		this.loaded = false
+		this.lifecycle = 'unloaded'
 		this.settingTab?.unload()
 		this.settingsService.onunload()
 		// Obsidian reuses this module across disable/enable: the log reporter must
@@ -94,11 +91,6 @@ export default class NutstorePlugin extends Plugin {
 		]).catch((error: unknown) => logger.error('Module shutdown failed', error))
 	}
 
-	toggleSyncUI(isSyncing: boolean) {
-		this.isSyncing = isSyncing
-		this.sync.ribbon.update()
-	}
-
 	getConnectionSnapshot(
 		settings: NutstoreSyncSettings = this.settings,
 	): NutstoreConnection {
@@ -107,8 +99,8 @@ export default class NutstorePlugin extends Plugin {
 			loginMode: settings.loginMode,
 			nutstoreEnterpriseBaseUrl: settings.nutstoreEnterpriseBaseUrl,
 			credential: this.settings.credential,
-			ssoCredentials: this.settings.ssoCredentials
-				? { ...this.settings.ssoCredentials }
+			ssoCredentials: this.localSettings.ssoCredentials
+				? { ...this.localSettings.ssoCredentials }
 				: undefined,
 		}
 	}

@@ -11,6 +11,7 @@ import { ModuleLifecycle } from '~/modules/lifecycle'
 import { emitCancelSync } from '~/events'
 import { SyncStartMode, type SyncStartResult } from '~/sync'
 import SyncExecutorService from './sync-executor.service'
+import GcService from './gc.service'
 
 const { start, construct, notice } = vi.hoisted(() => ({
 	start: vi.fn(),
@@ -60,7 +61,6 @@ function fixture(configDir = '.settings-设置-🌿') {
 		ssoCredentials: undefined,
 	}
 	const plugin = {
-		isSyncing: false,
 		settings: structuredClone(DEFAULT_SETTINGS),
 		localSettings: structuredClone(DEFAULT_LOCAL_SETTINGS),
 		remoteBaseDir: 'Notes 中性🌱',
@@ -73,6 +73,7 @@ function fixture(configDir = '.settings-设置-🌿') {
 		getToken,
 		getRemoteAccountId,
 		sync: {
+			ribbon: { update: vi.fn() },
 			gc: { isRunningNow: () => false, runBlobGc },
 			webdav: { createWebDAVClient },
 		},
@@ -96,6 +97,38 @@ function fixture(configDir = '.settings-设置-🌿') {
 }
 
 describe('synchronization execution gate', () => {
+	it('honors cancellation in the same tick and releases the ribbon and the executor together', async () => {
+		const f = fixture()
+		await f.plugin.sync.lifecycle.update(true)
+		const observed: boolean[] = []
+		vi.mocked(f.plugin.sync.ribbon.update).mockImplementation(() => {
+			observed.push(f.executor.isRunning())
+		})
+		const work = f.executor.executeSync({ mode: SyncStartMode.MANUAL_SYNC })
+		emitCancelSync()
+		expect(await work).toBe(false)
+		expect(f.getToken).not.toHaveBeenCalled()
+		expect(observed).toEqual([true, false])
+	})
+
+	it('lets a new sync take precedence even while GC is acquiring its lock', async () => {
+		const f = fixture()
+		const gc = new GcService(f.plugin)
+		Object.assign(f.plugin.sync, { executor: f.executor, gc })
+		await f.plugin.sync.lifecycle.update(true)
+		start.mockResolvedValueOnce({
+			completed: true,
+			failedCount: 0,
+			ranTasks: false,
+			shouldReloadSettings: false,
+		})
+		const collecting = gc.runBlobGc()
+		const syncing = f.executor.executeSync({ mode: SyncStartMode.MANUAL_SYNC })
+		expect(await collecting).toEqual({ ok: false, reason: 'cancelled' })
+		expect(await syncing).toBe(true)
+		expect(gc.isRunningNow()).toBe(false)
+	})
+
 	it('stops preparation cancelled by the user before constructing a sync', async () => {
 		const f = fixture()
 		let finish!: (value: string) => void
@@ -170,14 +203,13 @@ describe('synchronization execution gate', () => {
 		expect(construct).toHaveBeenLastCalledWith(
 			f.plugin,
 			expect.objectContaining({
+				mode: SyncStartMode.MANUAL_SYNC,
+				syncPolicy: selection.syncPolicy,
 				conflictStrategy: selection.conflictStrategy,
 				remoteBaseDir: 'Notes 中性🌱',
 			}),
 		)
-		expect(start).toHaveBeenLastCalledWith({
-			mode: SyncStartMode.MANUAL_SYNC,
-			syncPolicy: selection.syncPolicy,
-		})
+		expect(start).toHaveBeenCalledOnce()
 		expect(f.plugin.settings).toEqual(defaults)
 		await f.executor.executeSync({ mode: SyncStartMode.AUTO_SYNC })
 		expect(construct).toHaveBeenLastCalledWith(

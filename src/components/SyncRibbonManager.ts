@@ -61,7 +61,7 @@ export class SyncRibbonManager extends BaseService {
 		if (!this.startRibbonEl || !this.stopRibbonEl) {
 			return
 		}
-		const syncing = this.plugin.isSyncing
+		const syncing = this.plugin.sync.executor.isRunning()
 		toggleClassTokens(this.startRibbonEl, HIDDEN_CLASS, syncing)
 		toggleClassTokens(this.stopRibbonEl, HIDDEN_CLASS, !syncing)
 	}

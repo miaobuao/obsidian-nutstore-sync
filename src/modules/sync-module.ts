@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian'
 import type NutstorePlugin from '~/index'
 import i18n from '~/i18n'
-import { emitCancelSync, emitStopGc } from '~/events'
+import { emitCancelSync } from '~/events'
 import { SyncStartMode } from '~/sync'
 import SyncExecutorService from '~/services/sync-executor.service'
 import WebDavSsoService from '~/services/webdav-sso.service'
@@ -69,6 +69,7 @@ export class SyncModule {
 			this.status,
 			this.ribbon,
 			this.realtime,
+			this.scheduled,
 			this.conflictActions,
 		]) {
 			service.onload()
@@ -123,8 +124,6 @@ export class SyncModule {
 			])
 				this.plugin.removeCommand(id)
 		})
-		void this.scheduled.start()
-		scope.register(() => this.scheduled.onunload())
 	}
 
 	private async stop() {
@@ -133,11 +132,8 @@ export class SyncModule {
 		)) {
 			leaf.detach()
 		}
-		emitCancelSync()
-		emitStopGc()
 		await this.executor.stop()
 		await this.gc.waitUntilIdle()
-		this.plugin.toggleSyncUI(false)
 	}
 
 	async openConflictResolver(targetPath?: string) {

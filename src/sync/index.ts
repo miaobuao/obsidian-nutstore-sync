@@ -1,7 +1,6 @@
 import { chunk } from 'es-toolkit/compat'
 import { Notice, Platform, Vault, moment, normalizePath } from 'obsidian'
 import { dirname } from 'path-browserify'
-import { Subscription } from 'rxjs'
 import { WebDAVClient } from 'webdav'
 import DeleteConfirmModal from '~/components/DeleteConfirmModal'
 import TaskListConfirmModal from '~/components/TaskListConfirmModal'
@@ -13,10 +12,8 @@ import {
 	emitSyncError,
 	emitSyncPreparationProgress,
 	emitSyncProgress,
-	onCancelSync,
 	type SyncPreparationProgress,
 } from '~/events'
-import IFileSystem from '~/fs/fs.interface'
 import { LocalVaultFileSystem } from '~/fs/local-vault'
 import { NutstoreFileSystem } from '~/fs/nutstore'
 import i18n from '~/i18n'
@@ -30,7 +27,7 @@ import {
 	formatSyncLogPrefix,
 	type SyncLogger,
 } from '~/sync/log'
-import { isAbortError } from '~/utils/abort'
+import { isAbortError, throwIfAborted } from '~/utils/abort'
 import { computeEffectiveFilterRulesFromParts } from '~/utils/config-dir-rules'
 import { describeSyncError } from '~/utils/describe-sync-error'
 import getTaskName from '~/utils/get-task-name'
@@ -52,7 +49,6 @@ import SendOnlySyncDecider, {
 	SendOnlyOverrideChangesSyncDecider,
 } from './decision/send-only.decider'
 import TwoWaySyncDecider from './decision/two-way.decider'
-import { SyncScope } from './scope'
 import CleanRecordTask from './tasks/clean-record.task'
 import ConflictResolveTask, {
 	ConflictStrategy,
@@ -80,13 +76,6 @@ export enum SyncStartMode {
 	AUTO_SYNC = 'auto_sync',
 }
 
-class SyncCancelledError extends Error {
-	constructor() {
-		super(i18n.t('sync.cancelled'))
-		this.name = 'SyncCancelledError'
-	}
-}
-
 export interface SyncStartResult {
 	/** The scan reached a normal outcome, including a run with no tasks. */
 	completed: boolean
@@ -103,38 +92,29 @@ const REMOTE_RATE_LIMIT_COOLDOWN_MS = 60_000
 const MAX_503_RETRIES = 3
 
 export class NutstoreSync {
-	remoteFs: IFileSystem
-	localFS: IFileSystem
-	scope = new SyncScope()
+	readonly remoteFs: NutstoreFileSystem
+	private readonly localFS: LocalVaultFileSystem
+	get scope() {
+		return this.localFS.scope
+	}
 	readonly localState: SyncLocalState
 	private readonly syncRecord: SyncRecord
-	private readonly endpoint: string
+	readonly logger: SyncLogger
 	readonly settings: NutstoreSettings
 	remoteRootExists?: boolean
-	private cancelled = false
-	get isCancelled() {
-		return this.cancelled || this.options.signal?.aborted === true
+	private get isCancelled() {
+		return this.options.signal.aborted
 	}
-	set isCancelled(value: boolean) {
-		this.cancelled = value
-	}
-	private preparationProgressEnabled = false
 
 	private emitPreparationProgress(progress: SyncPreparationProgress): void {
-		if (this.preparationProgressEnabled && !this.isCancelled) {
+		if (this.options.mode === SyncStartMode.MANUAL_SYNC && !this.isCancelled) {
 			emitSyncPreparationProgress(progress)
 		}
 	}
 
 	private throwIfCancelled(): void {
-		if (this.isCancelled) {
-			throw new SyncCancelledError()
-		}
+		throwIfAborted(this.options.signal)
 	}
-
-	private subscriptions: Subscription[] = []
-	private currentLogPrefix = '[[Sync]]'
-	private currentLogger: SyncLogger = createSyncLogger(this.currentLogPrefix)
 
 	constructor(
 		private plugin: NutstorePlugin,
@@ -147,19 +127,22 @@ export class NutstoreSync {
 			remoteBaseDir: string
 			webdav: WebDAVClient
 			settings?: NutstoreSettings
-			signal?: AbortSignal
+			signal: AbortSignal
+			mode: SyncStartMode
+			syncPolicy: SyncPolicy
 			/** Per-run selection, never written to plugin settings. */
 			conflictStrategy?: ConflictStrategy
 		},
 	) {
 		this.options = Object.freeze(this.options)
-		this.scope = new SyncScope([], options.vault.configDir)
+		this.logger = createSyncLogger(
+			formatSyncLogPrefix({ mode: options.mode, policy: options.syncPolicy }),
+		)
 		this.settings = options.settings ?? plugin.settings
-		this.endpoint = getNutstoreDavEndpoint(this.settings)
 		this.localState = new SyncLocalState(
 			options.stateVault,
 			options.remoteAccountId,
-			this.endpoint,
+			getNutstoreDavEndpoint(this.settings),
 			options.remoteBaseDir,
 		)
 		this.syncRecord = new SyncRecord(this.localState)
@@ -186,31 +169,15 @@ export class NutstoreSync {
 			vault: this.options.vault,
 			filterRules,
 		})
-		this.subscriptions.push(
-			onCancelSync().subscribe(() => {
-				this.isCancelled = true
-			}),
-		)
 	}
 
-	async start({
-		mode,
-		syncPolicy = this.plugin.localSettings.syncPolicy,
-	}: {
-		mode: SyncStartMode
-		syncPolicy?: SyncPolicy
-	}): Promise<SyncStartResult> {
-		this.currentLogPrefix = formatSyncLogPrefix({
-			mode,
-			policy: syncPolicy,
-		})
-		this.currentLogger = createSyncLogger(this.currentLogPrefix)
-		const showNotice = mode === SyncStartMode.MANUAL_SYNC
+	async start(): Promise<SyncStartResult> {
+		const showNotice = this.options.mode === SyncStartMode.MANUAL_SYNC
 		// Every run starts here, so each later outcome event closes a started run.
 		emitPreparingSync({ showNotice })
 		try {
 			for (;;) {
-				const result = await this.runPlan(mode, syncPolicy)
+				const result = await this.runPlan()
 				if (result) return result
 				this.throwIfCancelled()
 				if (showNotice) this.plugin.sync.progress.showProgressModal()
@@ -219,11 +186,7 @@ export class NutstoreSync {
 			const rateLimitedUntil = is503Error(error)
 				? Date.now() + REMOTE_RATE_LIMIT_COOLDOWN_MS
 				: undefined
-			if (
-				this.isCancelled ||
-				error instanceof SyncCancelledError ||
-				isAbortError(error)
-			) {
+			if (this.isCancelled || isAbortError(error)) {
 				emitSyncCancelled()
 				this.logger.info('Sync cancelled')
 			} else {
@@ -237,23 +200,13 @@ export class NutstoreSync {
 				shouldReloadSettings: false,
 				rateLimitedUntil,
 			}
-		} finally {
-			this.preparationProgressEnabled = false
-			this.currentLogPrefix = '[[Sync]]'
-			this.currentLogger = createSyncLogger(this.currentLogPrefix)
-			this.subscriptions.forEach((sub) => sub.unsubscribe())
 		}
 	}
 
 	/** An undefined result means the root appeared and the plan must be rebuilt. */
-	private async runPlan(
-		mode: SyncStartMode,
-		syncPolicy: SyncPolicy,
-	): Promise<SyncStartResult | undefined> {
+	private async runPlan(): Promise<SyncStartResult | undefined> {
+		const { mode, syncPolicy } = this.options
 		const showNotice = mode === SyncStartMode.MANUAL_SYNC
-		this.throwIfCancelled()
-		this.preparationProgressEnabled = showNotice
-
 		const settings = this.settings
 		const webdav = this.webdav
 		const remoteBaseDir = stdRemotePath(this.options.remoteBaseDir)
@@ -273,10 +226,6 @@ export class NutstoreSync {
 
 		// Validate the entire local snapshot before creating directories or resetting records.
 		const localStats = await this.localFS.walk()
-		this.scope =
-			this.localFS instanceof LocalVaultFileSystem
-				? this.localFS.scope
-				: new SyncScope([], this.vault.configDir)
 		this.scope.observe(localStats)
 		for (const issue of this.scope.issues) {
 			this.logger.warn(
@@ -426,10 +375,6 @@ export class NutstoreSync {
 				).openAndWait()
 
 				// Create corresponding Push/Mkdir tasks for each task to reupload
-				const reuploadMap = new Map<
-					RemoveLocalTask,
-					PushTask | MkdirRemoteTask
-				>()
 				const mkdirTasksMap = new Map<string, MkdirRemoteTask>()
 				const pushTasks: PushTask[] = []
 				// Cache paths that we've confirmed exist remotely
@@ -475,16 +420,6 @@ export class NutstoreSync {
 
 					// Already collected in new tasks, no need to check remote
 					if (mkdirTasksMap.has(parentRemotePath)) {
-						return
-					}
-
-					// Check if already exists in original tasks (from decider)
-					const existsInOriginalTasks = tasks.some(
-						(t) =>
-							t instanceof MkdirRemoteTask &&
-							stdRemotePath(t.remotePath) === parentRemotePath,
-					)
-					if (existsInOriginalTasks) {
 						return
 					}
 
@@ -543,12 +478,10 @@ export class NutstoreSync {
 						if (stat.isDir) {
 							// Directory → MkdirRemoteTask
 							const mkdirTask = new MkdirRemoteTask(task.options)
-							reuploadMap.set(task, mkdirTask)
 							mkdirTasksMap.set(stdRemotePath(task.remotePath), mkdirTask)
 						} else {
 							// File → PushTask
 							const pushTask = new PushTask(task.options)
-							reuploadMap.set(task, pushTask)
 							pushTasks.push(pushTask)
 						}
 					}
@@ -1009,20 +942,16 @@ export class NutstoreSync {
 				time: moment(startAt).format('HH:mm:ss'),
 			}),
 		)
+		const { signal } = this.options
 		await new Promise<void>((resolve) => {
-			let settled = false
 			const cleanup = () => {
-				if (settled) return
-				settled = true
 				window.clearTimeout(timer)
-				sub.unsubscribe()
-				this.options.signal?.removeEventListener('abort', cleanup)
+				signal.removeEventListener('abort', cleanup)
 				resolve()
 			}
-			const sub = onCancelSync().subscribe(() => cleanup())
-			this.options.signal?.addEventListener('abort', cleanup, { once: true })
-			const timer = window.setTimeout(cleanup, Math.max(0, startAt - now))
-			if (this.isCancelled) cleanup()
+			const timer = window.setTimeout(cleanup, waitMs)
+			signal.addEventListener('abort', cleanup, { once: true })
+			if (signal.aborted) cleanup()
 		})
 	}
 
@@ -1044,9 +973,5 @@ export class NutstoreSync {
 
 	get conflictStrategy() {
 		return this.options.conflictStrategy ?? this.settings.conflictStrategy
-	}
-
-	get logger() {
-		return this.currentLogger
 	}
 }

@@ -1,4 +1,3 @@
-export * from './gc-stop'
 export * from './sync-cancel'
 export * from './sync-cancelled'
 export * from './sync-end'

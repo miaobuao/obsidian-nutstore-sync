@@ -224,8 +224,10 @@ async function fixture(policy: SyncPolicy) {
 			remoteBaseDir: `${REMOTE_BASE}/`,
 			token: '',
 			remoteAccountId: 'neutral-test-account',
-			signal,
-		}).start({ mode, syncPolicy: policy })
+			signal: signal ?? new AbortController().signal,
+			mode,
+			syncPolicy: policy,
+		}).start()
 
 	return {
 		lifecycle,

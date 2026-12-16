@@ -1,7 +1,6 @@
 import { Notice } from 'obsidian'
 import { IN_DEV } from '~/consts'
 import { emitGcProgress } from '~/events/gc-progress'
-import { onStopGc } from '~/events/gc-stop'
 import i18n from '~/i18n'
 import { SyncLocalState } from '~/storage/sync-state'
 import { guardVault } from '~/modules/guard-io'
@@ -22,8 +21,7 @@ export type GcRunResult =
 	  }
 
 export default class GcService extends BaseService {
-	private lock = new AsyncMutex()
-	private stopRequested = false
+	private readonly lock = new AsyncMutex()
 
 	constructor(private plugin: NutstorePlugin) {
 		super()
@@ -34,9 +32,6 @@ export default class GcService extends BaseService {
 	}
 
 	async waitUntilIdle(): Promise<void> {
-		if (!this.lock.isLocked()) {
-			return
-		}
 		await this.lock.waitForUnlock()
 	}
 
@@ -67,13 +62,13 @@ export default class GcService extends BaseService {
 		}
 
 		const release = await this.lock.acquire()
-		this.stopRequested = false
-		const stopSub = onStopGc().subscribe(() => {
-			this.stopRequested = true
-		})
+		// A sync owns the executor until GC releases the lock. This also
+		// covers a sync requested while acquire() was still resolving.
+		const shouldStop = () =>
+			scope.signal.aborted || this.plugin.sync.executor.isRunning()
 		try {
+			if (shouldStop()) return { ok: false, reason: 'cancelled' }
 			const start = window.performance?.now?.() ?? Date.now()
-			let stoppedEarly = false
 			const storage = await scope.wait(
 				SyncLocalState.forPlugin(
 					this.plugin,
@@ -81,20 +76,14 @@ export default class GcService extends BaseService {
 				),
 			)
 			const deletedCount = await scope.wait(
-				storage.collectBases(emitGcProgress, () => {
-					if (this.stopRequested || scope.signal.aborted) {
-						stoppedEarly = true
-						return true
-					}
-					return false
-				}),
+				storage.collectBases(emitGcProgress, shouldStop),
 			)
 			const durationMs = (window.performance?.now?.() ?? Date.now()) - start
 			logger.debug('Blob GC completed', {
 				deletedCount,
 				durationMs: Number(durationMs.toFixed(2)),
 			})
-			if (stoppedEarly || scope.signal.aborted) {
+			if (shouldStop()) {
 				return {
 					ok: false,
 					reason: 'cancelled',
@@ -113,8 +102,6 @@ export default class GcService extends BaseService {
 			}
 			throw error
 		} finally {
-			this.stopRequested = false
-			stopSub.unsubscribe()
 			release()
 		}
 	}

@@ -27,7 +27,6 @@ export default class EventsService extends BaseService {
 		this.onunload()
 		this.subscriptions = [
 			onPreparingSync().subscribe(({ showNotice }) => {
-				this.plugin.toggleSyncUI(true)
 				this.plugin.sync.status.updateSyncStatus({
 					text: i18n.t('sync.preparing'),
 					showNotice,
@@ -56,7 +55,6 @@ export default class EventsService extends BaseService {
 			}),
 
 			onSyncCancelled().subscribe(() => {
-				this.plugin.toggleSyncUI(false)
 				this.plugin.sync.status.updateSyncStatus({
 					text: i18n.t('sync.cancelled'),
 				})
@@ -64,7 +62,6 @@ export default class EventsService extends BaseService {
 
 			// How the outcome is presented belongs to the progress service.
 			onEndSync().subscribe(({ failedCount, scanIssues = [] }) => {
-				this.plugin.toggleSyncUI(false)
 				this.plugin.sync.status.setLastSyncTime(
 					Date.now(),
 					failedCount + scanIssues.length,
@@ -72,10 +69,8 @@ export default class EventsService extends BaseService {
 			}),
 
 			onSyncError().subscribe((error) => {
-				this.plugin.toggleSyncUI(false)
 				this.plugin.sync.status.updateSyncStatus({
 					text: i18n.t('sync.failedStatus'),
-					isError: true,
 					showNotice: false,
 				})
 				if (error instanceof LocalScanError) {
