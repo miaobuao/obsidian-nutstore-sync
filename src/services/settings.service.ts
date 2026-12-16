@@ -68,7 +68,6 @@ export default class SettingsService extends BaseService {
 
 	override async onload() {
 		await this.loadSettings()
-		await this.loadLocalSettings()
 	}
 
 	override onunload() {
@@ -80,7 +79,7 @@ export default class SettingsService extends BaseService {
 		this.invalidProviders = undefined
 		const loaded = (await this.plugin.loadData()) as unknown
 		const {
-			settings: stored,
+			settings: { ssoCredentials, ...stored },
 			legacy,
 			changed,
 		} = migrateSyncedSettings(asRecord(loaded) ?? {})
@@ -90,7 +89,6 @@ export default class SettingsService extends BaseService {
 			DEFAULT_SETTINGS,
 			stored,
 		) as NutstoreSettings
-		settings.ssoCredentials = normalizeWebDavCredentials(stored.ssoCredentials)
 		settings.conflictStrategy = firstEnum(
 			Object.values(ConflictStrategy),
 			DEFAULT_SETTINGS.conflictStrategy,
@@ -201,7 +199,19 @@ export default class SettingsService extends BaseService {
 			)
 		}
 		this.plugin.settings = settings
-		if (changed) await this.saveSyncedSettings()
+		const local = await this.loadLocalSettings()
+		const credentials = normalizeWebDavCredentials(ssoCredentials)
+		if (credentials) {
+			// Retire the legacy copy only once the device file is readable and
+			// contains a verified login. A device's existing login takes priority.
+			if (!local) return
+			if (!local.ssoCredentials) {
+				const migrated = { ...local, ssoCredentials: credentials }
+				await this.writeLocalSettings(migrated)
+				this.plugin.localSettings = migrated
+			}
+		}
+		if (changed || ssoCredentials !== undefined) await this.saveSyncedSettings()
 	}
 
 	async saveSettings() {
@@ -216,6 +226,7 @@ export default class SettingsService extends BaseService {
 			...settings,
 			...this.legacyModules,
 		}
+		delete payload.ssoCredentials
 		const ai = settings.ai
 		// An explicit provider edit replaces the fallback object.
 		if (this.invalidProviders?.fallback === ai.providers) {
@@ -257,29 +268,27 @@ export default class SettingsService extends BaseService {
 	}
 
 	async loadLocalSettings() {
-		let stored: Record<string, unknown> | undefined
-		let damaged: boolean
 		const current = asRecord(this.plugin.localSettings)
-		try {
-			const result = await migrateDeviceSettings({
-				vault: this.plugin.app.vault,
-				legacyDir: this.plugin.manifest.dir,
-				legacyModules: this.legacyModules,
-				checkpoint: this.localState,
-				normalize: (legacy) => ({ ...normalizeLocalSettings(legacy) }),
-			})
-			stored = result.value
-			damaged = result.damaged
-		} catch (error) {
+		const { value: stored, damaged } = await migrateDeviceSettings({
+			vault: this.plugin.app.vault,
+			legacyDir: this.plugin.manifest.dir,
+			legacyModules: this.legacyModules,
+			checkpoint: this.localState,
+			normalize: (legacy) => ({ ...normalizeLocalSettings(legacy) }),
+		}).catch((error: unknown) => {
 			logger.error('Could not read device settings', error)
-			damaged = true
-		}
+			return { value: undefined, damaged: true }
+		})
 		this.plugin.localSettings = normalizeLocalSettings(
 			stored ?? (damaged ? current : undefined),
 		)
 		this.deviceSettingsNotice?.hide()
 		this.deviceSettingsNotice = undefined
-		if (damaged) this.showDeviceSettingsReadFailure()
+		if (damaged) {
+			this.showDeviceSettingsReadFailure()
+			return
+		}
+		return this.plugin.localSettings
 	}
 
 	/** Module states are device-local: persist locally and reconcile lifetimes. */
@@ -329,8 +338,7 @@ export default class SettingsService extends BaseService {
 		this.deviceSettingsNotice = notice
 	}
 
-	private async writeLocalSettings() {
-		const local = this.plugin.localSettings
+	private async writeLocalSettings(local = this.plugin.localSettings) {
 		await this.localState.write({
 			...local,
 			ai: { ...local.ai },
@@ -351,7 +359,6 @@ export default class SettingsService extends BaseService {
 
 		const reloadPromise = (async () => {
 			await this.loadSettings()
-			await this.loadLocalSettings()
 			const previousGateway = this.plugin.ai.gateway
 			await this.plugin.applySettings()
 			if (
@@ -402,6 +409,7 @@ function normalizeLocalSettings(
 ): NutstoreLocalSettings {
 	const ai = asRecord(stored?.ai)
 	const modules = asRecord(stored?.modules)
+	const ssoCredentials = normalizeWebDavCredentials(stored?.ssoCredentials)
 	return {
 		syncPolicy: firstEnum(
 			Object.values(SyncPolicy),
@@ -412,6 +420,7 @@ function normalizeLocalSettings(
 			sync: normalizeModuleState(modules?.sync),
 			ai: normalizeModuleState(modules?.ai),
 		},
+		...(ssoCredentials ? { ssoCredentials } : {}),
 		ai: {
 			chatboxLocation: firstEnum(
 				Object.values(ChatboxLocation),

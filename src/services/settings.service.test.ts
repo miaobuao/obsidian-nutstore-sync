@@ -48,7 +48,6 @@ async function readLocal(
 ): Promise<NutstoreLocalSettings> {
 	const service = new SettingsService(plugin)
 	await service.loadSettings()
-	await service.loadLocalSettings()
 	return plugin.localSettings
 }
 
@@ -306,6 +305,68 @@ describe('synchronized settings persistence', () => {
 			credential: '示例口令 🔑',
 		})
 		expect(vault.nodes.has(localSettingsPath)).toBe(false)
+	})
+
+	it('migrates SSO credentials out of data.json into device-local settings', async () => {
+		const credentials = {
+			username: '中性账号 🌱',
+			userid: 'neutral-user',
+			access_token: 'neutral-token-🌿',
+		}
+		const { plugin, service, saveData, vault, localSettingsPath } = fixture({
+			ssoCredentials: credentials,
+		})
+		await service.onload()
+
+		expect(plugin.settings).not.toHaveProperty('ssoCredentials')
+		expect(plugin.localSettings.ssoCredentials).toEqual(credentials)
+		expect(
+			JSON.parse(vault.readTextDirect(localSettingsPath) ?? '').ssoCredentials,
+		).toEqual(credentials)
+		expect(saveData).toHaveBeenCalled()
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('ssoCredentials')
+
+		plugin.localSettings.ssoCredentials = {
+			...credentials,
+			access_token: 'updated-token-🌿',
+		}
+		await service.saveLocalSettings()
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('ssoCredentials')
+		expect(
+			JSON.parse(vault.readTextDirect(localSettingsPath) ?? '').ssoCredentials
+				.access_token,
+		).toBe('updated-token-🌿')
+	})
+
+	it('keeps the legacy login retryable through a failed local write and respects a later device login', async () => {
+		const legacy = {
+			username: '示例账号 🌱',
+			userid: 'sample',
+			access_token: 'sample',
+		}
+		const current = { ...legacy, username: '设备账号 📘', userid: 'device' }
+		const { plugin, service, vault, localSettingsPath, saveData } = fixture({
+			ssoCredentials: legacy,
+			downloadChunkSize: '2 MiB',
+		})
+		vault.faults.onWrite = () => new Error('写入中断 🧩')
+		await expect(service.onload()).rejects.toThrow('写入中断 🧩')
+		expect(saveData).not.toHaveBeenCalled()
+		expect(plugin.localSettings.ssoCredentials).toBeUndefined()
+		vault.faults.onWrite = undefined
+		vault.seedFile(localSettingsPath, '受损的设备设置 🌿')
+		await service.onload()
+		expect(saveData).not.toHaveBeenCalled()
+		expect(vault.readTextDirect(localSettingsPath)).toBe('受损的设备设置 🌿')
+
+		vault.seedFile(
+			localSettingsPath,
+			JSON.stringify({ ssoCredentials: current }),
+		)
+		await service.onload()
+		expect(plugin.localSettings.ssoCredentials).toEqual(current)
+		expect(saveData).toHaveBeenCalledOnce()
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('ssoCredentials')
 	})
 
 	it('persists a whitelist edit to data.json', async () => {

@@ -113,8 +113,8 @@ export default class WebDavSsoService extends BaseService {
 			}
 
 			scope.check()
-			this.plugin.settings.ssoCredentials = normalized
-			await this.plugin.settingsService.saveSettings()
+			this.plugin.localSettings.ssoCredentials = normalized
+			await this.plugin.settingsService.saveLocalSettings()
 
 			await this.clearMatchingPendingSession(pending.verifier, scope)
 			if (!scope.signal.aborted) {
@@ -126,8 +126,8 @@ export default class WebDavSsoService extends BaseService {
 
 	async logout(scope?: ModuleScope): Promise<void> {
 		scope?.check()
-		this.plugin.settings.ssoCredentials = undefined
-		await this.plugin.settingsService.saveSettings()
+		delete this.plugin.localSettings.ssoCredentials
+		await this.plugin.settingsService.saveLocalSettings()
 		await this.clearPendingSession(scope)
 	}
 

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest'
+import { MemoryVault } from '@test/harness/memory-vault'
 import type NutstorePlugin from '~/index'
 import SettingsService from '~/services/settings.service'
 import NutstoreEnterpriseBaseUrlModal from './NutstoreEnterpriseBaseUrlModal'
@@ -14,7 +15,8 @@ it('persists an edited and cleared enterprise endpoint across settings reloads',
 		disk = structuredClone(value)
 	})
 	const plugin = {
-		app: {},
+		app: new MemoryVault().app,
+		manifest: {},
 		loadData: async () => structuredClone(disk),
 		saveData,
 		applySettings: vi.fn(async () => {}),

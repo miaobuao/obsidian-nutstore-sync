@@ -138,7 +138,6 @@ export function getSyncPolicyNameI18nKey(
 
 export interface NutstoreCredentials {
 	credential: string
-	ssoCredentials?: WebDavCredentials
 }
 
 export interface NutstoreSettings extends NutstoreCredentials {
@@ -225,7 +224,6 @@ export const DEFAULT_SETTINGS: NutstoreSettings = {
 	nutstoreEnterpriseBaseUrl: '',
 	remoteDir: '',
 	conflictStrategy: ConflictStrategy.NoConflictMerge,
-	ssoCredentials: undefined,
 	loginMode: 'sso',
 	confirmBeforeSync: true,
 	confirmBeforeDeleteInAutoSync: true,
@@ -261,6 +259,8 @@ export interface NutstoreLocalSettings {
 	syncPolicy: SyncPolicy
 	/** Disabling a module on one device must not disable it on others. */
 	modules: Record<FeatureModule, ModuleState>
+	/** SSO login credentials stay device-local and never enter synced data.json. */
+	ssoCredentials?: WebDavCredentials
 	ai: {
 		/** Opening position is device-local so mobile and desktop can differ. */
 		chatboxLocation: ChatboxLocation
@@ -294,7 +294,7 @@ export type NutstoreConnection = Pick<
 	NutstoreSettings,
 	'account' | 'loginMode' | 'nutstoreEnterpriseBaseUrl'
 > &
-	NutstoreCredentials
+	NutstoreCredentials & { ssoCredentials?: WebDavCredentials }
 
 /** The provider catalog plus the default model selection. */
 export type AiModelSettings = Pick<
