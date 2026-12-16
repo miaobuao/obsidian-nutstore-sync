@@ -551,6 +551,11 @@ export default class ChatboxView extends ItemView {
 			this.leaf.detach()
 			return
 		}
+		await this.plugin.ai.models.ensureInitialized()
+		if (!this.plugin.ai.lifecycle.active) {
+			this.leaf.detach()
+			return
+		}
 		this.contentEl.empty()
 		this.rootEl = this.contentEl.createDiv({
 			cls: ':uno: nutstore-chatbox-view h-full',

@@ -13,7 +13,7 @@ import {
 	AIProviderInput,
 	aiProviderInputsSchema,
 } from '../core/types'
-import modelsApiJson from '../models-api.json'
+import loadModelsApiJson from '../models-api.json?lazy'
 
 const DEFAULT_NPM_PACKAGE = '@ai-sdk/openai-compatible'
 
@@ -211,7 +211,7 @@ export function getPresetProviders(): AIProviderDefinitions {
 	if (_presetProviders) {
 		return _presetProviders
 	}
-	const parsed = aiProviderDefinitionsSchema.safeParse(modelsApiJson)
+	const parsed = aiProviderDefinitionsSchema.safeParse(loadModelsApiJson())
 	if (!parsed.success) {
 		throw new Error(
 			`Invalid preset AI providers: ${formatSchemaIssues(parsed.error)}`,

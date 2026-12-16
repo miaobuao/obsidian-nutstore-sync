@@ -7,7 +7,6 @@ import {
 	setPresetProvidersSource,
 } from '~/ai/catalog/config'
 import { obsidianFetch } from '~/ai/transport/obsidian-fetch'
-import type { AIProviderDefinitions } from '~/ai/core/types'
 import { guardVault } from '~/modules/guard-io'
 import { getLocalStateDir, LocalState } from '~/storage/local-state'
 import logger from '~/utils/logger'
@@ -34,7 +33,13 @@ function countProvidersAndModels(
 	return { modelsCount, providersCount }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 export default class ModelsPresetService extends BaseService {
+	private initialization?: Promise<void>
+
 	constructor(private plugin: NutstorePlugin) {
 		super()
 	}
@@ -46,18 +51,24 @@ export default class ModelsPresetService extends BaseService {
 				getLocalStateDir(this.plugin.app.vault.configDir),
 				'models.dev.json',
 			),
-			(value): value is AIProviderDefinitions =>
-				sanitizePresetProviders(value) !== undefined,
+			isRecord,
 		)
 	}
 
-	async initializeFromCache() {
+	/**
+	 * Loads the cached catalog at most once. Full schema validation happens in
+	 * `setPresetProvidersSource`, so the LocalState guard stays structural and
+	 * avoids parsing the same payload twice.
+	 */
+	ensureInitialized(): Promise<void> {
+		this.initialization ??= this.loadFromCache()
+		return this.initialization
+	}
+
+	private async loadFromCache() {
 		try {
 			const { value } = await this.createLocalState().read()
-			if (value) {
-				setPresetProvidersSource(value)
-				return
-			}
+			if (value && setPresetProvidersSource(value)) return
 		} catch (error) {
 			logger.warn('Could not load models.dev cache', error)
 		}
@@ -67,6 +78,8 @@ export default class ModelsPresetService extends BaseService {
 	async refreshFromRemote(): Promise<ModelsPresetRefreshResult> {
 		const scope = this.plugin.ai.lifecycle.scope
 		try {
+			await this.ensureInitialized()
+			scope.check()
 			const currentCounts = countProvidersAndModels(getPresetProviders())
 			const response = await obsidianFetch(MODELS_API_URL, {
 				method: 'GET',

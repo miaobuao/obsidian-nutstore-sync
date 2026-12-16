@@ -50,6 +50,8 @@ export default class ProtocolService extends BaseService {
 	) {
 		if (!this.plugin.ai.lifecycle.active) return
 		const scope = this.plugin.ai.lifecycle.scope
+		await this.plugin.ai.models.ensureInitialized()
+		if (!this.plugin.ai.lifecycle.active) return
 		const provider = getProviderById(
 			this.plugin.settings.ai.providers,
 			providerId,

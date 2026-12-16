@@ -362,4 +362,71 @@ describe('session loading failures', () => {
 		expect(writtenMeta.activeSessionId).toBe(currentId)
 		expect(writtenMeta.sessions[futureId]?.title).toBe('未来版本对话 📘')
 	})
+
+	it('reuses a valid chat-meta cache and reads only the active session on startup', async () => {
+		const mem = new MemoryVault({ name: 'MetaCacheStartupVault' })
+		const app = mem.app as unknown as App
+		const backend = new SessionsFileBackend(app)
+		const firstId = '会话-历史-🌿'
+		const activeId = '会话-当前-📘'
+		const firstSession: ChatSession = {
+			schemaVersion: 2,
+			id: firstId,
+			createdAt: 5,
+			updatedAt: 6,
+			subagents: { master: createEmptyMasterAgent(5) },
+		}
+		const activeSession: ChatSession = {
+			schemaVersion: 2,
+			id: activeId,
+			createdAt: 10,
+			updatedAt: 20,
+			subagents: { master: createEmptyMasterAgent(10) },
+		}
+		await backend.writeSessionFile(firstId, {
+			session: await encodeChatSessionForStorage(firstSession),
+			title: '历史标题 🌱',
+		})
+		await backend.writeSessionFile(activeId, {
+			session: await encodeChatSessionForStorage(activeSession),
+			title: '当前标题 🚀',
+		})
+		await backend.writeMetaFile({
+			activeSessionId: activeId,
+			orderedSessionIds: [activeId, firstId],
+			sessions: {
+				[activeId]: { title: '当前标题 🚀', createdAt: 10, updatedAt: 20 },
+				[firstId]: { title: '历史标题 🌱', createdAt: 5, updatedAt: 6 },
+			},
+		})
+
+		const state = new ChatState()
+		const store = new SessionStore(
+			state,
+			{ sanitizeSessionSelection: () => false } as unknown as Selection,
+			backend,
+			{
+				listSessionKeys: async () => [],
+				getSession: async () => undefined,
+				unsetSession: async () => {},
+				getMeta: async () => ({ meta: null, index: [] }),
+			},
+		)
+		const readSpy = vi.spyOn(backend, 'readSessionFile')
+
+		await store.loadSessionIndex()
+		expect(state.sessionIndex.map((item) => item.id)).toEqual([
+			activeId,
+			firstId,
+		])
+		expect(state.activeSessionId).toBe(activeId)
+		expect(readSpy).not.toHaveBeenCalled()
+
+		const restored = await store.loadInitialSession()
+		expect(restored?.id).toBe(activeId)
+		expect(readSpy).toHaveBeenCalledTimes(1)
+		expect(readSpy).toHaveBeenCalledWith(activeId)
+		expect(state.loadedSessions.has(activeId)).toBe(true)
+		expect(state.loadedSessions.has(firstId)).toBe(false)
+	})
 })

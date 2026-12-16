@@ -56,10 +56,15 @@ export default class AISettings extends BaseSettings {
 				button
 					.setButtonText(i18n.t('settings.ai.providers.manage'))
 					.onClick(() => {
-						new ProvidersManagerModal(this.plugin, async () => {
-							await this.persist(false)
-							void this.display()
-						}).open()
+						const plugin = this.plugin
+						if (!plugin.ai.lifecycle.active) return
+						void plugin.ai.models.ensureInitialized().then(() => {
+							if (!plugin.ai.lifecycle.active) return
+							new ProvidersManagerModal(plugin, async () => {
+								await this.persist(false)
+								void this.display()
+							}).open()
+						})
 					})
 			})
 	}

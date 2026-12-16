@@ -50,8 +50,6 @@ export default class NutstorePlugin extends Plugin {
 		if (this.unloaded) return
 		await this.i18nService.onload()
 		if (this.unloaded) return
-		await this.ai.models.initializeFromCache()
-		if (this.unloaded) return
 		registerChatboxAiIcon()
 		this.settingTab = new NutstoreSettingTab(this.app, this)
 		this.loaded = true
