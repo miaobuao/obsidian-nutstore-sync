@@ -3,7 +3,10 @@ import type { Vault } from 'obsidian'
 import { sha256 } from 'ohash'
 import { join } from 'path-browserify'
 import type NutstorePlugin from '~/index'
-import { migrateSyncBaseline } from '~/migrations/sync-baseline'
+import {
+	markLegacySyncBaselineSkipped,
+	migrateSyncBaseline,
+} from '~/migrations/sync-baseline'
 import {
 	isDigest,
 	isSyncRecordModel,
@@ -304,7 +307,8 @@ export class SyncLocalState {
 	readonly directory: string
 	readonly baseline: BaselineStore
 	readonly traversal: LocalState<TraverseWebDAVCache>
-	private baselinePrepared = false
+	private baselinePreparation?: Promise<void>
+	private legacyBaselineResolved = false
 	private readonly binding: string
 
 	static async forPlugin(
@@ -345,14 +349,30 @@ export class SyncLocalState {
 	}
 
 	async prepareBaseline() {
-		if (this.baselinePrepared) return
-		await migrateSyncBaseline(
+		this.baselinePreparation ??= migrateSyncBaseline(
 			this.vault,
 			this.remoteBaseDir,
 			this.binding,
 			this,
 		)
-		this.baselinePrepared = true
+			.then((resolved) => {
+				this.legacyBaselineResolved = resolved
+			})
+			.catch((error) => {
+				this.baselinePreparation = undefined
+				throw error
+			})
+		await this.baselinePreparation
+	}
+
+	async resolveLegacyBaseline() {
+		if (this.legacyBaselineResolved) return
+		await markLegacySyncBaselineSkipped(
+			this.vault,
+			this.remoteBaseDir,
+			this.binding,
+		)
+		this.legacyBaselineResolved = true
 	}
 
 	private get baseDirectory() {

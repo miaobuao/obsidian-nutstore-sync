@@ -38,6 +38,7 @@ export class SyncRecord {
 	async setRecords(records: Map<string, SyncRecordModel>) {
 		await this.storage.prepareBaseline()
 		await this.storage.baseline.write(records)
+		await this.storage.resolveLegacyBaseline()
 		this.current = new Map(records)
 	}
 

@@ -26,6 +26,32 @@ export const legacyBaseBlobKV = createIndexedDbStorage<Blob>(
 
 type MigrationState = { version: 0; binding?: string } | { version: 1 }
 
+function withoutUnavailableBases(
+	record: SyncRecordModel,
+	availableBases: ReadonlySet<string>,
+): SyncRecordModel {
+	const isFile = !record.local.isDir && !record.remote.isDir
+	const keepBase = isFile && record.base && availableBases.has(record.base.key)
+	const keepConflictBase =
+		isFile && record.conflictBase && availableBases.has(record.conflictBase.key)
+	if (
+		Boolean(keepBase) === Boolean(record.base) &&
+		Boolean(keepConflictBase) === Boolean(record.conflictBase)
+	) {
+		return record
+	}
+	const contentHash = isFile
+		? (record.contentHash ?? record.base?.key)
+		: undefined
+	return {
+		local: record.local,
+		remote: record.remote,
+		...(keepBase ? { base: record.base } : {}),
+		...(keepConflictBase ? { conflictBase: record.conflictBase } : {}),
+		...(contentHash ? { contentHash } : {}),
+	}
+}
+
 function sanitizeLegacyStat(raw: unknown): StatModel | undefined {
 	if (!raw || typeof raw !== 'object') return undefined
 	const stat = raw as Partial<StatModel>
@@ -149,7 +175,8 @@ async function readMigrationState(
 	checkpoint: LocalState<1>,
 	claim: LocalState<string>,
 ): Promise<MigrationState> {
-	// Creating this marker starts only after all target writes verify.
+	// A resolved marker means the legacy baseline has been migrated or explicitly
+	// skipped and must not be read again.
 	if (await vault.adapter.exists(checkpoint.path))
 		return { version: 1 as const }
 	const owner = await claim.read()
@@ -166,12 +193,18 @@ async function readMigrationState(
 export async function markLegacySyncBaselineSkipped(
 	vault: Vault,
 	remoteBaseDir: string,
+	binding?: string,
 ) {
 	const { directory, claim, checkpoint } = legacyBaselineStateFiles(
 		vault,
 		remoteBaseDir,
 	)
 	await getAdapterPathMutex(vault.adapter, directory).runExclusive(async () => {
+		if (binding !== undefined) {
+			const state = await readMigrationState(vault, checkpoint, claim)
+			if (state.version === 1) return
+			if (state.binding && state.binding !== binding) return
+		}
 		await claim.clear()
 		await checkpoint.write(1)
 	})
@@ -182,81 +215,102 @@ export async function migrateSyncBaseline(
 	remoteBaseDir: string,
 	binding: string,
 	target: Pick<SyncLocalState, 'baseline' | 'getBase' | 'storeBase'>,
-) {
+): Promise<boolean> {
 	const { namespace, directory, claim, checkpoint } = legacyBaselineStateFiles(
 		vault,
 		remoteBaseDir,
 	)
 
-	await getAdapterPathMutex(vault.adapter, directory).runExclusive(async () => {
-		const state = await readMigrationState(vault, checkpoint, claim)
-		if (state.version === 0 && state.binding && state.binding !== binding)
-			return
-		await runMigration<MigrationState, 1>(state, 1, {
-			0: async ({ binding: owner }) => {
-				// Skip a pre-existing disk baseline. A claimed migration can resume
-				// against partially written buckets because its source is still intact.
-				const unclaimed = owner === undefined
-				const existing =
-					unclaimed && (await vault.adapter.exists(target.baseline.directory))
-				let records: Map<string, SyncRecordModel> | null | undefined
-				if (existing) {
-					records = null
-				} else {
-					try {
-						records = await legacySyncRecordKV.get(namespace)
-					} catch (error) {
-						logger.warn(
-							'Could not read legacy sync baseline from IndexedDB, skipping migration',
-							error,
-						)
-						records = null
-					}
-				}
-				if (owner && !records?.size) {
+	return getAdapterPathMutex(vault.adapter, directory).runExclusive(
+		async () => {
+			const state = await readMigrationState(vault, checkpoint, claim)
+			if (state.version === 1) return true
+			if (state.binding && state.binding !== binding) return true
+
+			// Skip a pre-existing disk baseline. A claimed migration can resume
+			// against partially written buckets because its source is still intact.
+			const unclaimed = state.binding === undefined
+			const existing =
+				unclaimed && (await vault.adapter.exists(target.baseline.directory))
+			let records: Map<string, SyncRecordModel> | null = null
+			if (!existing) {
+				try {
+					records = await legacySyncRecordKV.get(namespace)
+				} catch (error) {
 					logger.warn(
-						'Legacy sync baseline disappeared during migration, continuing with empty baseline',
+						'Could not read legacy sync baseline from IndexedDB, continuing without it',
+						error,
 					)
+					return false
 				}
-				if (records instanceof Map && records.size > 0) {
-					const sanitized = new Map<string, SyncRecordModel>()
-					for (const [path, rawRecord] of records.entries()) {
-						if (typeof path !== 'string') continue
-						const clean = sanitizeLegacyRecord(rawRecord)
-						if (clean) sanitized.set(path, clean)
+				if (!legacySyncRecordKV.isUsingIndexedDb()) {
+					logger.warn(
+						'IndexedDB is inactive while checking legacy sync baseline, continuing without it',
+					)
+					return false
+				}
+			}
+
+			await runMigration<MigrationState, 1>(state, 1, {
+				0: async ({ binding: owner }) => {
+					if (owner && !records?.size) {
+						logger.warn(
+							'Legacy sync baseline disappeared during migration, continuing with empty baseline',
+						)
 					}
-					if (sanitized.size > 0) {
-						// The old key omitted account and endpoint. Claim it for the current
-						// binding before writing any of its records.
-						if (unclaimed) await claim.write(binding)
-						const keys = new Set<string>()
-						for (const record of sanitized.values()) {
-							if (record.base) keys.add(record.base.key)
-							if (record.conflictBase) keys.add(record.conflictBase.key)
+					if (records instanceof Map && records.size > 0) {
+						const sanitized = new Map<string, SyncRecordModel>()
+						for (const [path, rawRecord] of records.entries()) {
+							if (typeof path !== 'string') continue
+							const clean = sanitizeLegacyRecord(rawRecord)
+							if (clean) sanitized.set(path, clean)
 						}
-						for (const key of keys) {
-							if (await target.getBase(key)) continue
-							let blob: Blob | null | undefined
-							try {
-								blob = await legacyBaseBlobKV.get(key)
-							} catch (error) {
-								logger.warn(
-									`Could not read legacy base blob ${key} from IndexedDB`,
-									error,
-								)
-								continue
+						if (sanitized.size > 0) {
+							// The old key omitted account and endpoint. Claim it for the current
+							// binding before writing any of its records.
+							if (unclaimed) await claim.write(binding)
+							const keys = new Set<string>()
+							for (const record of sanitized.values()) {
+								if (record.base) keys.add(record.base.key)
+								if (record.conflictBase) keys.add(record.conflictBase.key)
 							}
-							if (!blob) continue
-							const bytes = await blob.arrayBuffer()
-							if ((await sha256Base64(bytes)) === key)
-								await target.storeBase(bytes)
+							const availableBases = new Set<string>()
+							for (const key of keys) {
+								if (await target.getBase(key)) {
+									availableBases.add(key)
+									continue
+								}
+								let bytes: ArrayBuffer
+								try {
+									const blob = await legacyBaseBlobKV.get(key)
+									if (!legacyBaseBlobKV.isUsingIndexedDb() || !blob) continue
+									bytes = await blob.arrayBuffer()
+								} catch (error) {
+									logger.warn(
+										`Could not read legacy base blob ${key} from IndexedDB`,
+										error,
+									)
+									continue
+								}
+								if ((await sha256Base64(bytes)) === key) {
+									await target.storeBase(bytes)
+									availableBases.add(key)
+								}
+							}
+							for (const [path, record] of sanitized) {
+								sanitized.set(
+									path,
+									withoutUnavailableBases(record, availableBases),
+								)
+							}
+							await target.baseline.write(sanitized)
 						}
-						await target.baseline.write(sanitized)
 					}
-				}
-				await checkpoint.write(1)
-				return { version: 1 as const }
-			},
-		})
-	})
+					await checkpoint.write(1)
+					return { version: 1 as const }
+				},
+			})
+			return true
+		},
+	)
 }

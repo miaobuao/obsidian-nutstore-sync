@@ -1,13 +1,15 @@
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MemoryVault } from '@test/harness/memory-vault'
 import { objectHash } from 'ohash'
 import { join } from 'path-browserify'
 import type { SyncRecordModel } from '~/model/sync-record.model'
 import { getLocalStateDir } from '~/storage/local-state'
+import { SyncRecord } from '~/storage/sync-record'
 import { SyncLocalState } from '~/storage/sync-state'
-import { sha256Base64, sha256Hex } from '~/utils/sha256'
+import { sha256Base64 } from '~/utils/sha256'
 import { stdRemotePath } from '~/utils/std-remote-path'
+import { getSyncBindingKey } from '~/utils/sync-binding'
 import {
 	legacyBaseBlobKV,
 	legacySyncRecordKV,
@@ -19,21 +21,41 @@ async function digestOf(text: string): Promise<string> {
 	return sha256Base64(new TextEncoder().encode(text).buffer)
 }
 
-function bindingFor(
-	vaultName: string,
-	accountId: string,
-	remoteBaseDir: string,
-): Promise<string> {
-	return sha256Hex(
-		new TextEncoder().encode(
-			JSON.stringify([
-				'v1',
-				vaultName,
-				accountId,
-				'https://dav.example.test/dav',
-				stdRemotePath(remoteBaseDir),
-			]),
-		).buffer,
+function fileRecord(
+	path: string,
+	baseKey: string,
+	size: number,
+	etag: string,
+): SyncRecordModel {
+	const basename = path.split('/').pop() ?? path
+	return {
+		local: {
+			path,
+			basename,
+			isDir: false,
+			isDeleted: false,
+			mtime: 100,
+			size,
+		},
+		remote: {
+			path,
+			basename,
+			isDir: false,
+			isDeleted: false,
+			mtime: 100,
+			size,
+			etag,
+		},
+		base: { key: baseKey },
+		contentHash: baseKey,
+	}
+}
+
+function bindingFor(accountId: string, remoteBaseDir: string): string {
+	return getSyncBindingKey(
+		accountId,
+		'https://dav.example.test/dav',
+		remoteBaseDir,
 	)
 }
 
@@ -120,11 +142,7 @@ describe('sync-baseline legacy migration', () => {
 			'https://dav.example.test/dav',
 			remoteBaseDir,
 		)
-		const binding = await bindingFor(
-			mem.vault.getName(),
-			'账号 🌿',
-			remoteBaseDir,
-		)
+		const binding = bindingFor('账号 🌿', remoteBaseDir)
 
 		await migrateSyncBaseline(mem.vault, remoteBaseDir, binding, target)
 
@@ -195,7 +213,7 @@ describe('sync-baseline legacy migration', () => {
 		await migrateSyncBaseline(
 			mem.vault,
 			remoteSkipped,
-			await bindingFor(mem.vault.getName(), 'acc-1', remoteSkipped),
+			bindingFor('acc-1', remoteSkipped),
 			targetSkipped,
 		)
 		const { records: skippedRecords } = await targetSkipped.baseline.read()
@@ -208,11 +226,7 @@ describe('sync-baseline legacy migration', () => {
 			vaultName: mem.vault.getName(),
 			remoteBaseDir: stdRemotePath(remoteEvicted),
 		})
-		const evictedBinding = await bindingFor(
-			mem.vault.getName(),
-			'acc-1',
-			remoteEvicted,
-		)
+		const evictedBinding = bindingFor('acc-1', remoteEvicted)
 		const evictedDir = join(
 			getLocalStateDir(mem.vault.configDir),
 			'legacy-baseline',
@@ -237,5 +251,226 @@ describe('sync-baseline legacy migration', () => {
 		expect(await mem.vault.adapter.exists(join(evictedDir, 'v1.json'))).toBe(
 			true,
 		)
+	})
+
+	it('continues without blocking on legacy record failures, retries before disk write, and retires legacy once a new baseline commits', async () => {
+		const mem = new MemoryVault({
+			name: '无感自愈仓库 🌱',
+			configDir: '.配置 ⚙️',
+		})
+		const remoteBaseDir = '/恢复目录 📘/'
+		const namespace = objectHash({
+			vaultName: mem.vault.getName(),
+			remoteBaseDir: stdRemotePath(remoteBaseDir),
+		})
+		const contentText = '基线正文 Baseline 🌱\n第二行 📘'
+		const contentBytes = new TextEncoder().encode(contentText).buffer
+		const baseKey = await digestOf(contentText)
+		const recordPath = '笔记 目录 🌿/示例 🌱.md'
+		await legacyBaseBlobKV.set(baseKey, new Blob([contentBytes]))
+		await legacySyncRecordKV.set(
+			namespace,
+			new Map([
+				[
+					recordPath,
+					fileRecord(recordPath, baseKey, contentBytes.byteLength, 'etag-1'),
+				],
+			]),
+		)
+		const markerPath = join(
+			getLocalStateDir(mem.vault.configDir),
+			'legacy-baseline',
+			namespace,
+			'v1.json',
+		)
+		const readSpy = vi
+			.spyOn(legacySyncRecordKV, 'get')
+			.mockRejectedValueOnce(new Error('旧同步记录读取失败 🌧️'))
+
+		try {
+			// Run 1: read failure does not throw or write v1.json when sync aborts before committing records.
+			const firstRun = new SyncRecord(
+				new SyncLocalState(
+					mem.vault,
+					'账号 🌿',
+					'https://dav.example.test/dav',
+					remoteBaseDir,
+				),
+			)
+			expect((await firstRun.getRecords()).size).toBe(0)
+			expect(await mem.vault.adapter.exists(markerPath)).toBe(false)
+
+			// Fallback driver without IndexedDB also stays non-blocking and retryable before commit.
+			const driverSpy = vi
+				.spyOn(legacySyncRecordKV, 'isUsingIndexedDb')
+				.mockReturnValueOnce(false)
+			const fallbackRun = new SyncRecord(
+				new SyncLocalState(
+					mem.vault,
+					'账号 🌿',
+					'https://dav.example.test/dav',
+					remoteBaseDir,
+				),
+			)
+			expect((await fallbackRun.getRecords()).size).toBe(0)
+			expect(await mem.vault.adapter.exists(markerPath)).toBe(false)
+			driverSpy.mockRestore()
+
+			// Run 2: once IndexedDB recovers before any new disk baseline is committed, migration succeeds.
+			const retryRun = new SyncRecord(
+				new SyncLocalState(
+					mem.vault,
+					'账号 🌿',
+					'https://dav.example.test/dav',
+					remoteBaseDir,
+				),
+			)
+			expect((await retryRun.getRecords()).get(recordPath)?.base?.key).toBe(
+				baseKey,
+			)
+			expect(await mem.vault.adapter.exists(markerPath)).toBe(true)
+		} finally {
+			readSpy.mockRestore()
+			await legacySyncRecordKV.unset(namespace)
+			await legacyBaseBlobKV.unset(baseKey)
+		}
+
+		// Permanent IndexedDB failure (even with a leftover claim): completing a sync commits a new baseline and retires legacy.
+		const healedDir = '/自愈接管目录 🚀/'
+		const healedNs = objectHash({
+			vaultName: mem.vault.getName(),
+			remoteBaseDir: stdRemotePath(healedDir),
+		})
+		const healedBinding = bindingFor('账号 🌿', healedDir)
+		const healedStateDir = join(
+			getLocalStateDir(mem.vault.configDir),
+			'legacy-baseline',
+			healedNs,
+		)
+		const stalePath = '旧记录 目录 📁/过期条目 🧩.md'
+		const freshPath = '新基线 目录 🌿/当前条目 ✨.md'
+		await legacySyncRecordKV.set(
+			healedNs,
+			new Map([[stalePath, fileRecord(stalePath, baseKey, 12, 'etag-old')]]),
+		)
+		await mem.vault.adapter.write(
+			join(healedStateDir, 'binding.json'),
+			JSON.stringify(healedBinding),
+		)
+		const failOnce = vi
+			.spyOn(legacySyncRecordKV, 'get')
+			.mockRejectedValueOnce(new Error('IndexedDB 损坏 🌧️'))
+		try {
+			const healingSync = new SyncRecord(
+				new SyncLocalState(
+					mem.vault,
+					'账号 🌿',
+					'https://dav.example.test/dav',
+					healedDir,
+				),
+			)
+			expect((await healingSync.getRecords()).size).toBe(0)
+			const freshRecord = fileRecord(freshPath, baseKey, 24, 'etag-new')
+			await healingSync.setRecords(new Map([[freshPath, freshRecord]]))
+
+			expect(
+				await mem.vault.adapter.exists(join(healedStateDir, 'v1.json')),
+			).toBe(true)
+			expect(
+				await mem.vault.adapter.exists(join(healedStateDir, 'binding.json')),
+			).toBe(false)
+
+			// Later runs keep the new disk baseline even if IndexedDB becomes readable again.
+			const nextSync = new SyncRecord(
+				new SyncLocalState(
+					mem.vault,
+					'账号 🌿',
+					'https://dav.example.test/dav',
+					healedDir,
+				),
+			)
+			const committed = await nextSync.getRecords()
+			expect([...committed.keys()]).toEqual([freshPath])
+		} finally {
+			failOnce.mockRestore()
+			await legacySyncRecordKV.unset(healedNs)
+		}
+	})
+
+	it('migrates sync records and preserves content digest when legacy base blobs are unreadable', async () => {
+		const mem = new MemoryVault({
+			name: '快照容错仓库 🧩',
+			configDir: '.配置 ⚙️',
+		})
+		const remoteBaseDir = '/快照目录 📘/'
+		const namespace = objectHash({
+			vaultName: mem.vault.getName(),
+			remoteBaseDir: stdRemotePath(remoteBaseDir),
+		})
+		const contentText = '快照正文 Snapshot 🌿\n第二行 🚀'
+		const contentBytes = new TextEncoder().encode(contentText).buffer
+		const baseKey = await digestOf(contentText)
+		const conflictKey = await digestOf('冲突基底 Conflict 🧩')
+		const recordPath = '快照 目录 🌿/示例 🧩.md'
+		const legacyTextRecord: SyncRecordModel = {
+			local: {
+				path: recordPath,
+				basename: '示例 🧩.md',
+				isDir: false,
+				isDeleted: false,
+				mtime: 100,
+				size: contentBytes.byteLength,
+			},
+			remote: {
+				path: recordPath,
+				basename: '示例 🧩.md',
+				isDir: false,
+				isDeleted: false,
+				mtime: 100,
+				size: contentBytes.byteLength,
+				etag: 'etag-2',
+			},
+			base: { key: baseKey },
+			conflictBase: {
+				key: conflictKey,
+				originalContentHash: baseKey,
+			},
+		}
+		await legacySyncRecordKV.set(
+			namespace,
+			new Map([[recordPath, legacyTextRecord]]),
+		)
+		const target = new SyncLocalState(
+			mem.vault,
+			'账号 🌿',
+			'https://dav.example.test/dav',
+			remoteBaseDir,
+		)
+		const binding = bindingFor('账号 🌿', remoteBaseDir)
+		const markerPath = join(
+			getLocalStateDir(mem.vault.configDir),
+			'legacy-baseline',
+			namespace,
+			'v1.json',
+		)
+		const readSpy = vi
+			.spyOn(legacyBaseBlobKV, 'get')
+			.mockRejectedValue(new Error('旧快照读取失败 🌧️'))
+
+		try {
+			await expect(
+				migrateSyncBaseline(mem.vault, remoteBaseDir, binding, target),
+			).resolves.toBe(true)
+			const migrated = (await target.baseline.read()).records.get(recordPath)
+			expect(migrated).toBeDefined()
+			expect(migrated?.remote).toMatchObject({ etag: 'etag-2' })
+			expect(migrated?.contentHash).toBe(baseKey)
+			expect(migrated?.base).toBeUndefined()
+			expect(migrated?.conflictBase).toBeUndefined()
+			expect(await mem.vault.adapter.exists(markerPath)).toBe(true)
+		} finally {
+			readSpy.mockRestore()
+			await legacySyncRecordKV.unset(namespace)
+		}
 	})
 })
