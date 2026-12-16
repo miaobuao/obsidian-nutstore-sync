@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import i18n from '~/i18n'
 import type { SyncRecord } from '~/storage/sync-record'
 import { resolveLocalFileMoves } from '~/sync/core/detect-local-moves'
+import { sha256Base64 } from '~/utils/sha256'
 import { extractHttpStatus } from '~/utils/nutstore-dav-error'
 import { computeContentEtag, MemoryWebDAV } from '@test/harness/memory-webdav'
 import { createMemoryClock, MemoryVault } from '@test/harness/memory-vault'
@@ -163,67 +164,98 @@ describe('MoveRemoteTask source drift gate', () => {
 		expect(readRemote(world, `${REMOTE_BASE_DIR}/${FROM_PATH}`)).toBe(CONTENT)
 	})
 
-	it('refuses to pair a move candidate lacking a verbatim remote ETag', async () => {
-		const size = encoder.encode(CONTENT).byteLength
-		const digest = 'sha256-neutral-digest'
-		const baseStat = {
+	it('requires the recorded and current ETag to agree with the digest, including legacy text records', async () => {
+		const bytes = encoder.encode(CONTENT)
+		const digest = await sha256Base64(bytes)
+		const etag = computeContentEtag(bytes)
+		const local = {
 			path: FROM_PATH,
 			basename: '旧名 🌱.md',
 			isDir: false as const,
 			isDeleted: false,
 			mtime: 1_700_000_000_000,
-			size,
+			size: bytes.byteLength,
 		}
 		const added = [
 			{
 				path: TO_PATH,
-				local: {
-					...baseStat,
-					path: TO_PATH,
-					basename: '新名 📘.md',
-				},
+				local: { ...local, path: TO_PATH, basename: '新名 📘.md' },
 			},
 		]
-		const input = {
-			logger,
-			getLocalContentHash: async () => digest,
+		const resolve = (current: string | null, recorded: string | null) =>
+			resolveLocalFileMoves(
+				{ logger, getLocalContentHash: async () => digest },
+				[
+					{
+						path: FROM_PATH,
+						remote: { ...local, etag: current },
+						record: {
+							local,
+							remote: { ...local, etag: recorded },
+							base: { key: digest },
+						},
+					},
+				],
+				added,
+			)
+		for (const result of [
+			await resolve(null, etag),
+			await resolve(etag, null),
+			await resolve(etag, 'other-version'),
+			await resolve('other-version', 'other-version'),
+		]) {
+			expect(result.moves).toEqual([])
+			expect(result.remainingRemoved).toHaveLength(1)
+			expect(result.remainingAdded).toEqual(added)
 		}
+		expect((await resolve(etag, etag)).moves).toMatchObject([
+			{ fromPath: FROM_PATH, toPath: TO_PATH, expectedRemoteEtag: etag },
+		])
+	})
 
-		const withoutEtag = await resolveLocalFileMoves(
-			input,
-			[
-				{
-					path: FROM_PATH,
-					remote: { ...baseStat, etag: null },
-					record: {
-						local: baseStat,
-						remote: baseStat,
-						contentHash: digest,
-					},
+	it('pairs large duplicate-content directory moves by filename index without all-pairs fan-out', async () => {
+		const count = 400
+		const bytes = encoder.encode(CONTENT)
+		const digest = await sha256Base64(bytes)
+		const etag = computeContentEtag(bytes)
+		const makeStat = (path: string) => ({
+			path,
+			basename: path.split('/').at(-1)!,
+			isDir: false as const,
+			isDeleted: false,
+			mtime: 1_700_000_000_000,
+			size: bytes.byteLength,
+		})
+		const removed = Array.from({ length: count }, (_, index) => {
+			const path = `旧目录 📁/模板 ${index}-🌱.md`
+			const local = makeStat(path)
+			return {
+				path,
+				remote: { ...local, etag },
+				record: {
+					local,
+					remote: { ...local, etag },
+					contentHash: digest,
 				},
-			],
+			}
+		})
+		const added = Array.from({ length: count }, (_, index) => {
+			const path = `新目录 📘/模板 ${count - index - 1}-🌱.md`
+			return { path, local: makeStat(path) }
+		})
+		const result = await resolveLocalFileMoves(
+			{
+				logger,
+				getLocalContentHash: async () => digest,
+			},
+			removed,
 			added,
 		)
-		expect(withoutEtag.moves).toHaveLength(0)
-		expect(withoutEtag.remainingRemoved).toHaveLength(1)
-		expect(withoutEtag.remainingAdded).toHaveLength(1)
-
-		const withEtag = await resolveLocalFileMoves(
-			input,
-			[
-				{
-					path: FROM_PATH,
-					remote: { ...baseStat, etag: 'etag-v1' },
-					record: {
-						local: baseStat,
-						remote: { ...baseStat, etag: 'etag-v1' },
-						contentHash: digest,
-					},
-				},
-			],
-			added,
-		)
-		expect(withEtag.moves).toHaveLength(1)
-		expect(withEtag.moves[0].expectedRemoteEtag).toBe('etag-v1')
+		expect(result.moves).toHaveLength(count)
+		expect(new Set(result.moves.map((move) => move.toPath)).size).toBe(count)
+		expect(
+			result.moves.find((move) => move.fromPath === '旧目录 📁/模板 17-🌱.md')
+				?.toPath,
+		).toBe('新目录 📘/模板 17-🌱.md')
 	})
 })
