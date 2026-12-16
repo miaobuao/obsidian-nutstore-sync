@@ -13,7 +13,9 @@ import { posix as pathPosix } from 'path-browserify'
 import { isNotFoundError } from './fs'
 import {
 	assertCanonicalVirtualPathCharacters,
+	matchVirtualMountPrefix,
 	normalizeVirtualPath,
+	splitNormalizedVirtualPath,
 } from './virtual-path'
 
 type ReadFileOptions = Parameters<IFileSystem['readFile']>[1]
@@ -55,25 +57,6 @@ function virtualDirStat(): FsStat {
 		size: 0,
 		mtime: new Date(0),
 	}
-}
-
-function splitVirtualSegments(normalized: string): string[] {
-	return normalized === '/' ? [] : normalized.slice(1).split('/')
-}
-
-function matchMountPrefix(
-	candidateSegments: readonly string[],
-	mountSegments: readonly string[],
-): string | undefined {
-	if (candidateSegments.length < mountSegments.length) return undefined
-	for (let i = 0; i < mountSegments.length; i++) {
-		if (candidateSegments[i].toLowerCase() !== mountSegments[i].toLowerCase()) {
-			return undefined
-		}
-	}
-	return candidateSegments.length === mountSegments.length
-		? '/'
-		: `/${candidateSegments.slice(mountSegments.length).join('/')}`
 }
 
 function hasStrictChildPrefix(
@@ -135,12 +118,12 @@ export class MountableFs implements IFileSystem {
 		if (normalized === '/') {
 			throw new Error("Cannot mount at root '/'")
 		}
-		const normalizedSegments = splitVirtualSegments(normalized)
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		for (const existing of Array.from(this.mounts.keys())) {
-			const existingSegments = splitVirtualSegments(existing)
+			const existingSegments = splitNormalizedVirtualPath(existing)
 			if (
 				normalizedSegments.length === existingSegments.length &&
-				matchMountPrefix(normalizedSegments, existingSegments) === '/'
+				matchVirtualMountPrefix(normalizedSegments, existingSegments) === '/'
 			) {
 				this.mounts.delete(existing)
 				continue
@@ -170,11 +153,11 @@ export class MountableFs implements IFileSystem {
 
 	private route(inputPath: string): RoutedPath {
 		const normalized = normalizeVirtualPath(inputPath)
-		const normalizedSegments = splitVirtualSegments(normalized)
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		for (const [mountPoint, filesystem] of this.mounts) {
-			const relativePath = matchMountPrefix(
+			const relativePath = matchVirtualMountPrefix(
 				normalizedSegments,
-				splitVirtualSegments(mountPoint),
+				splitNormalizedVirtualPath(mountPoint),
 			)
 			if (relativePath !== undefined) {
 				return {
@@ -197,12 +180,12 @@ export class MountableFs implements IFileSystem {
 	private hasChildMount(normalized: string): boolean {
 		if (this.mounts.size === 0) return false
 		if (normalized === '/') return true
-		const normalizedSegments = splitVirtualSegments(normalized)
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		for (const mountPoint of this.mounts.keys()) {
 			if (
 				hasStrictChildPrefix(
 					normalizedSegments,
-					splitVirtualSegments(mountPoint),
+					splitNormalizedVirtualPath(mountPoint),
 				)
 			) {
 				return true
@@ -213,10 +196,10 @@ export class MountableFs implements IFileSystem {
 
 	private getChildMountNames(normalized: string): string[] {
 		if (this.mounts.size === 0) return []
-		const normalizedSegments = splitVirtualSegments(normalized)
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		const children: string[] = []
 		for (const mountPoint of this.mounts.keys()) {
-			const mountSegments = splitVirtualSegments(mountPoint)
+			const mountSegments = splitNormalizedVirtualPath(mountPoint)
 			if (!hasStrictChildPrefix(normalizedSegments, mountSegments)) continue
 			const name = mountSegments[normalizedSegments.length]
 			if (name && !children.includes(name)) {
@@ -234,11 +217,11 @@ export class MountableFs implements IFileSystem {
 				`EBUSY: directory contains a filesystem mount, '${rawPath}'`,
 			)
 		}
-		const normalizedSegments = splitVirtualSegments(normalized)
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		for (const mountPoint of this.mounts.keys()) {
 			if (
-				matchMountPrefix(
-					splitVirtualSegments(mountPoint),
+				matchVirtualMountPrefix(
+					splitNormalizedVirtualPath(mountPoint),
 					normalizedSegments,
 				) !== undefined
 			) {

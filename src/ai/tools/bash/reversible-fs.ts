@@ -11,7 +11,11 @@ import type { ReversibleFileSnapshot } from '~/ai/chat/types'
 import { encodeCompressedFileContent } from '~/ai/chat/messages/reversible-content'
 import { AsyncMutex } from '~/utils/async-lock'
 import { encodeContent, isNotFoundError, type ReversibleOpRecorder } from './fs'
-import { normalizeVirtualPath } from './virtual-path'
+import {
+	matchVirtualMountPrefix,
+	normalizeVirtualPath,
+	splitNormalizedVirtualPath,
+} from './virtual-path'
 
 type Snapshot = ReversibleFileSnapshot | { kind: 'dir' }
 type ReadOptions = Parameters<IFileSystem['readFile']>[1]
@@ -32,6 +36,7 @@ function joinPath(parent: string, child: string) {
 
 export class ReversibleFs implements IFileSystem {
 	private readonly mutationMutex = new AsyncMutex()
+	private readonly absoluteMountSegments: readonly (readonly string[])[]
 
 	constructor(
 		private readonly inner: IFileSystem &
@@ -40,7 +45,13 @@ export class ReversibleFs implements IFileSystem {
 			},
 		private readonly recorder: ReversibleOpRecorder,
 		private readonly options: ReversibleFsOptions = {},
-	) {}
+	) {
+		this.absoluteMountSegments = (options.absoluteMountPoints ?? [])
+			.map((mountPoint) =>
+				splitNormalizedVirtualPath(normalizeVirtualPath(mountPoint)),
+			)
+			.filter((segments) => segments.length > 0)
+	}
 
 	transformsWritesAt(path: string): boolean {
 		return this.inner.transformsWritesAt?.(path) === true
@@ -49,11 +60,13 @@ export class ReversibleFs implements IFileSystem {
 	private toRecordedPath(path: string) {
 		const normalized = normalizeVirtualPath(path)
 		if (!this.options.absoluteMountPoints) return normalized
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		if (
 			normalized === '/' ||
-			this.options.absoluteMountPoints?.some(
-				(mountPoint) =>
-					normalized === mountPoint || normalized.startsWith(`${mountPoint}/`),
+			this.absoluteMountSegments.some(
+				(mountSegments) =>
+					matchVirtualMountPrefix(normalizedSegments, mountSegments) !==
+					undefined,
 			)
 		) {
 			return normalized
