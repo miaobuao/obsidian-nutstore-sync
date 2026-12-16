@@ -9,9 +9,9 @@ import {
 	APP_ENTRY_FILE,
 	APP_LOG_FILE,
 	APP_MANIFEST_FILE,
-	APP_PERMISSIONS_FILE,
 	APP_STATE_FILE,
 	appDirectoryPath,
+	appPermissionsStatePath,
 } from './paths'
 import { type AppContent } from './source'
 import { type KVChange } from './capabilities/kv'
@@ -903,7 +903,7 @@ describe('App workspaces over real App files', () => {
 		await store.add('write')
 		expect(await store.has('write')).toBe(true)
 		expect(
-			JSON.parse(disk.get(sourcePath(created.id, APP_PERMISSIONS_FILE))!),
+			JSON.parse(disk.get(appPermissionsStatePath('.obsidian', created.id))!),
 		).toMatchObject({
 			schemaVersion: 1,
 			autoApprovedOperations: ['write'],

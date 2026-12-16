@@ -1,4 +1,6 @@
+import { join } from 'path-browserify'
 import * as z from 'zod/mini'
+import { getLocalStateDir } from '~/storage/local-state'
 
 /** App source trees are plain vault directories; the directory name is the identity. */
 export const APP_ROOT_DIR = '.agents/nutstore-sync/apps'
@@ -21,6 +23,14 @@ export const appIdSchema = z
 	.check(z.maxLength(100), z.regex(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/))
 export function appDirectoryPath(id: string): string {
 	return `${APP_ROOT_DIR}/${appIdSchema.parse(id)}`
+}
+/** Device-local authorization state; never stored inside synced App folders. */
+export function appPermissionsStatePath(configDir: string, id: string): string {
+	return join(
+		getLocalStateDir(configDir),
+		'app-permissions',
+		`${appIdSchema.parse(id)}.json`,
+	)
 }
 /** Map a vault path to its App id; an empty string denotes the Apps root itself. */
 export function appIdFromPath(vaultPath: string): string | undefined {

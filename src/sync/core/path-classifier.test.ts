@@ -99,4 +99,27 @@ describe('path classification', () => {
 		)
 		expect(isPathIncluded(`${pluginDir}/data.json`, compiled)).toBe(true)
 	})
+
+	it('excludes legacy App authorization files from both traversal and sync', () => {
+		const config = '.配置-🌿'
+		const permissions =
+			'.agents/nutstore-sync/apps/org.example.notes/permissions.json'
+		const { rules } = computeEffectiveFilterRulesFromParts(config, 'all', {
+			rules: [],
+		})
+		const compiled = compileFilterRules(rules)
+		expect(isPathIncluded(permissions, compiled)).toBe(false)
+		expect(
+			isPathIncluded(
+				'.agents/nutstore-sync/apps/org.example.notes/index.html',
+				compiled,
+			),
+		).toBe(true)
+		const traversal = getConfigDirSystemTraversalRules(config).map(
+			({ expr }) => expr,
+		)
+		expect(traversal.some((expr) => expr.includes('permissions.json'))).toBe(
+			true,
+		)
+	})
 })

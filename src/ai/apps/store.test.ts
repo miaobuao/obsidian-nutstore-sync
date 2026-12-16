@@ -7,6 +7,7 @@ import {
 	APP_ROOT_DIR,
 	APP_STATE_FILE,
 	appDirectoryPath,
+	appPermissionsStatePath,
 } from './paths'
 import { emptyAppManifest } from './manifest'
 import { newAppState } from './store'
@@ -31,14 +32,12 @@ vi.mock('~/utils/local-vault-io', () => {
 			if (!disk.has(path)) throw new Error(`Missing file: ${path}`)
 			return disk.get(path)!
 		},
-		writeLocalTextAtomic: async (
-			_vault: unknown,
-			path: string,
-			content: string,
-		) => {
-			disk.set(path, content)
-			emit(path)
-		},
+		writeLocalTextAtomic: vi.fn(
+			async (_vault: unknown, path: string, content: string) => {
+				disk.set(path, content)
+				emit(path)
+			},
+		),
 		removeLocalPath: async (_app: unknown, path: string) => {
 			for (const key of [...disk.keys()])
 				if (key === path || key.startsWith(`${path}/`)) disk.delete(key)
@@ -515,13 +514,16 @@ describe('App store over real vault directories', () => {
 		expect(pathListeners.size).toBe(0)
 	})
 
-	it('persists, deduplicates, revokes, and clears App permissions in permissions.json', async () => {
+	it('persists, deduplicates, revokes, and clears App permissions in device-local state', async () => {
 		const store = new AppStore(app, lifecycle)
 		const created = await store.create(
 			'org.example.notes',
 			'中性笔记 Neutral notes 🌿',
 		)
-		const permissionsPath = `${directory(created.id)}/${APP_PERMISSIONS_FILE}`
+		const permissionsPath = appPermissionsStatePath(
+			app.vault.configDir,
+			created.id,
+		)
 
 		expect(await store.readPermissions(created.id)).toEqual({
 			schemaVersion: 1,
@@ -561,11 +563,43 @@ describe('App store over real vault directories', () => {
 		).toEqual([])
 
 		await store.remove(created.id)
+		expect(disk.has(permissionsPath)).toBe(false)
 		await expect(store.readPermissions(created.id)).rejects.toThrow(
 			/App no longer exists/,
 		)
 		await expect(store.grantPermission(created.id, 'write')).rejects.toThrow(
 			/App no longer exists/,
 		)
+	})
+
+	it('migrates legacy vault permissions.json into device-local state and removes the synced copy', async () => {
+		const fixture = seedApp('org.example.legacy')
+		const legacyPath = `${directory(fixture.id)}/${APP_PERMISSIONS_FILE}`
+		seedFile(
+			legacyPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				autoApprovedOperations: ['write', 'write'],
+				updatedAt: 123,
+			}),
+		)
+		const store = new AppStore(app, lifecycle)
+
+		const failure = new Error('设备写入失败 📘')
+		vi.mocked(writeLocalTextAtomic).mockRejectedValueOnce(failure)
+		await expect(store.readPermissions(fixture.id)).rejects.toBe(failure)
+		expect(disk.has(legacyPath)).toBe(true)
+
+		expect(await store.readPermissions(fixture.id)).toEqual({
+			schemaVersion: 1,
+			autoApprovedOperations: ['write'],
+			updatedAt: 123,
+		})
+		expect(disk.has(legacyPath)).toBe(false)
+		expect(
+			JSON.parse(
+				disk.get(appPermissionsStatePath(app.vault.configDir, fixture.id))!,
+			),
+		).toMatchObject({ autoApprovedOperations: ['write'] })
 	})
 })

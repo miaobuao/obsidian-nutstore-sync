@@ -1,3 +1,4 @@
+import { APP_PERMISSIONS_FILE, APP_ROOT_DIR } from '~/ai/apps/paths'
 import type NutstorePlugin from '~/index'
 import { PLUGIN_LOCAL_STATE_SUFFIX } from '~/storage/local-state'
 import GlobMatch, {
@@ -19,6 +20,13 @@ export interface ConfigDirFilterRuleInput {
 }
 
 export const CONFLICT_STAGING_GLOB = '**/*.nutstore-sync-*.download'
+
+const APP_PERMISSIONS_SYNC_EXCLUSION_GLOB = `**/${APP_ROOT_DIR}/*/${APP_PERMISSIONS_FILE}`
+
+const GLOBAL_SYSTEM_EXCLUSION_GLOBS = [
+	APP_PERMISSIONS_SYNC_EXCLUSION_GLOB,
+	`${APP_PERMISSIONS_SYNC_EXCLUSION_GLOB}/**`,
+] as const
 
 const CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES = [
 	'plugins/**/node_modules',
@@ -45,18 +53,28 @@ function makeSystemExclusionRule(
 export function getConfigDirSystemTraversalRules(
 	configDir: string,
 ): GlobMatchOptions[] {
-	return CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.map((suffix) =>
-		makeSystemExclusionRule(`${configDir}/${suffix}`),
-	)
+	return [
+		...CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.map((suffix) =>
+			makeSystemExclusionRule(`${configDir}/${suffix}`),
+		),
+		...GLOBAL_SYSTEM_EXCLUSION_GLOBS.map((glob) =>
+			makeSystemExclusionRule(glob),
+		),
+	]
 }
 
 export function getConfigDirSystemFilterRules(
 	configDir: string,
 ): GlobFilterRule[] {
-	return CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.flatMap((suffix) => [
-		makeSystemExclusionRule(`${configDir}/${suffix}`),
-		makeSystemExclusionRule(`${configDir}/${suffix}/**`),
-	])
+	return [
+		...CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.flatMap((suffix) => [
+			makeSystemExclusionRule(`${configDir}/${suffix}`),
+			makeSystemExclusionRule(`${configDir}/${suffix}/**`),
+		]),
+		...GLOBAL_SYSTEM_EXCLUSION_GLOBS.map((glob) =>
+			makeSystemExclusionRule(glob),
+		),
+	]
 }
 
 /**
