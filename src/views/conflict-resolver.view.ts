@@ -198,11 +198,8 @@ export default class ConflictResolverView extends ItemView {
 	private unsubWindowMigrated?: () => void
 	private closed = true
 	private scanning = false
-	private busy = false
 	private mutating = false
-	private pendingRefreshAfterMutate = false
 	private scanGeneration = 0
-	private loadGeneration = 0
 	private openRequestSeq = 0
 	private loadingTarget: { id: string; copyPath: string | null } | null = null
 	private requestedTargetPath?: string
@@ -217,12 +214,7 @@ export default class ConflictResolverView extends ItemView {
 	private readonly markerCache = new Map<string, MarkerCacheEntry>()
 	private readonly refs: Array<() => void> = []
 	private readonly debouncedVaultRefresh = debounce(() => {
-		if (!this.isActive()) return
-		if (this.mutating) {
-			this.pendingRefreshAfterMutate = true
-			return
-		}
-		void this.refreshAndSelect(undefined, true)
+		if (!this.mutating) void this.refreshAndSelect(undefined, true)
 	}, VAULT_REFRESH_DEBOUNCE_MS)
 
 	private isActive(): boolean {
@@ -290,13 +282,8 @@ export default class ConflictResolverView extends ItemView {
 			if (this.isActive()) this.render()
 		}
 		await super.setState(state, result)
-		if (this.isActive()) {
-			if (this.mutating) {
-				this.pendingRefreshAfterMutate = true
-			} else {
-				void this.refreshAndSelect(targetPath, true)
-			}
-		}
+		if (!this.mutating)
+			void this.refreshAndSelect(this.requestedTargetPath, true)
 	}
 
 	override async onOpen() {
@@ -360,11 +347,7 @@ export default class ConflictResolverView extends ItemView {
 			}),
 		)
 		const syncEnd = onEndSync().subscribe(({ conflictCopyCount }) => {
-			if (!conflictCopyCount || !this.isActive()) return
-			if (this.mutating) {
-				this.pendingRefreshAfterMutate = true
-				return
-			}
+			if (!conflictCopyCount || this.mutating) return
 			void this.refreshAndSelect(undefined, true)
 		})
 		this.refs.push(() => syncEnd.unsubscribe())
@@ -379,7 +362,6 @@ export default class ConflictResolverView extends ItemView {
 		this.closed = true
 		this.debouncedVaultRefresh.cancel()
 		this.scanGeneration += 1
-		this.loadGeneration += 1
 		this.loadingTarget = null
 		this.unsubWindowMigrated?.()
 		this.unsubWindowMigrated = undefined
@@ -413,9 +395,9 @@ export default class ConflictResolverView extends ItemView {
 			detail: this.detail,
 			openRequestSeq: this.openRequestSeq,
 			scanning: this.scanning,
-			busy: this.busy,
+			busy: this.mutating,
 			onSelectItem: (id: string) => {
-				if (this.busy || !this.isActive()) return
+				if (this.mutating || !this.isActive()) return
 				this.requestedTargetPath = undefined
 				this.openRequestSeq += 1
 				if (
@@ -431,12 +413,12 @@ export default class ConflictResolverView extends ItemView {
 				void this.loadSelectedEntry()
 			},
 			onSelectCopy: (copyPath: string) => {
-				if (this.busy || !this.isActive()) return
+				if (this.mutating || !this.isActive()) return
 				this.selectedCopyPath = copyPath
 				void this.loadSelectedEntry()
 			},
 			onRefresh: () => {
-				if (this.busy || !this.isActive()) return
+				if (this.mutating || !this.isActive()) return
 				this.markerCache.clear()
 				void this.refreshAndSelect()
 			},
@@ -626,7 +608,6 @@ export default class ConflictResolverView extends ItemView {
 		preserveReloadIfUnchanged = false,
 	): Promise<void> {
 		if (!this.isActive()) return
-		this.pendingRefreshAfterMutate = false
 
 		const generation = ++this.scanGeneration
 		const { copyRecords, copyOriginalPaths, copyFilePaths } =
@@ -862,14 +843,6 @@ export default class ConflictResolverView extends ItemView {
 		return true
 	}
 
-	private isCurrentLoad(id: string, generation: number): boolean {
-		return (
-			this.isActive() &&
-			generation === this.loadGeneration &&
-			this.selectedId === id
-		)
-	}
-
 	private async readConflictBase(
 		copyPath: string,
 		copyDigest: string,
@@ -920,8 +893,9 @@ export default class ConflictResolverView extends ItemView {
 			record,
 			this.selectedCopyPath,
 		)
-		const generation = ++this.loadGeneration
-		this.loadingTarget = { id, copyPath: effectiveCopyPath }
+		const target = { id, copyPath: effectiveCopyPath }
+		this.loadingTarget = target
+		const isCurrentLoad = () => this.isActive() && this.loadingTarget === target
 		const displayPath =
 			record.kind === 'copy' ? record.originalPath : record.file.path
 		this.detail = { kind: 'loading', id, path: displayPath }
@@ -944,7 +918,7 @@ export default class ConflictResolverView extends ItemView {
 				}
 				const snapshot = await readSnapshot(vault, file)
 				const digest = await sha256Base64(snapshot.bytes)
-				if (!this.isCurrentLoad(id, generation)) return
+				if (!isCurrentLoad()) return
 				const text = decodeStrictUtf8(snapshot.bytes)
 				if (text === null)
 					throw new Error(i18n.t('conflictResolver.loadFailed'))
@@ -1015,7 +989,7 @@ export default class ConflictResolverView extends ItemView {
 			])
 			const copyBytes = copySnapshot.bytes
 			const copyDigest = await sha256Base64(copyBytes)
-			if (!this.isCurrentLoad(id, generation)) return
+			if (!isCurrentLoad()) return
 
 			const latestRecord = this.records.get(id)
 			const tabSource = latestRecord?.kind === 'copy' ? latestRecord : record
@@ -1107,7 +1081,7 @@ export default class ConflictResolverView extends ItemView {
 				return
 			}
 			const originalDigest = await sha256Base64(originalBytes)
-			if (!this.isCurrentLoad(id, generation)) return
+			if (!isCurrentLoad()) return
 			const draftKey = `${id}|${copySnapshot.path}|${originalDigest}|${copyDigest}`
 
 			if (
@@ -1144,7 +1118,7 @@ export default class ConflictResolverView extends ItemView {
 					copyDigest,
 					originalDigest,
 				)
-				if (!this.isCurrentLoad(id, generation)) return
+				if (!isCurrentLoad()) return
 				const doc = buildConflictCopyDocument(
 					originalText,
 					copyText,
@@ -1176,7 +1150,7 @@ export default class ConflictResolverView extends ItemView {
 			}
 			this.render()
 		} catch (error) {
-			if (!this.isCurrentLoad(id, generation)) return
+			if (!isCurrentLoad()) return
 			logger.error(`Failed to load conflict ${displayPath}`, error)
 			this.detail = {
 				kind: 'error',
@@ -1189,9 +1163,7 @@ export default class ConflictResolverView extends ItemView {
 			}
 			this.render()
 		} finally {
-			if (generation === this.loadGeneration) {
-				this.loadingTarget = null
-			}
+			if (this.loadingTarget === target) this.loadingTarget = null
 		}
 	}
 
@@ -1298,7 +1270,6 @@ export default class ConflictResolverView extends ItemView {
 			this.selectedId = resolvedId
 			this.selectedCopyPath = null
 		} else {
-			this.requestedTargetPath = undefined
 			const nextItem =
 				this.items[Math.min(Math.max(prevIndex, 0), this.items.length - 1)]
 			this.selectedId = nextItem?.id ?? null
@@ -1306,7 +1277,6 @@ export default class ConflictResolverView extends ItemView {
 		}
 		this.render()
 		await this.loadSelectedEntry()
-		void this.refreshAndSelect(undefined, true)
 	}
 
 	private async mutateSelected(
@@ -1315,10 +1285,10 @@ export default class ConflictResolverView extends ItemView {
 		) => Promise<MutationNotice | undefined>,
 	): Promise<void> {
 		const snapshot = this.loadedSnapshots
-		if (!snapshot || this.busy || !this.isActive()) return
+		if (!snapshot || this.mutating || !this.isActive()) return
 		this.scanGeneration += 1
 		this.scanning = false
-		this.busy = true
+		this.requestedTargetPath = undefined
 		this.mutating = true
 		this.render()
 		try {
@@ -1329,9 +1299,7 @@ export default class ConflictResolverView extends ItemView {
 				if (this.isActive() && this.loadedSnapshots === snapshot) {
 					new Notice(i18n.t('conflictResolver.externalChangeReloaded'))
 					this.markerCache.delete(snapshot.originalPath)
-					await this.refreshAndSelect(
-						snapshot.copy?.path ?? snapshot.originalPath,
-					)
+					this.loadedSnapshots = null
 				}
 				return
 			}
@@ -1350,19 +1318,13 @@ export default class ConflictResolverView extends ItemView {
 				!this.doLoadedSnapshotStatsMatch()
 			) {
 				this.markerCache.delete(snapshot.originalPath)
-				await this.refreshAndSelect(
-					snapshot.copy?.path ?? snapshot.originalPath,
-					true,
-				)
+				this.loadedSnapshots = null
 			}
 		} finally {
-			this.busy = false
 			this.mutating = false
 			this.render()
-			if (this.pendingRefreshAfterMutate && this.isActive()) {
-				this.pendingRefreshAfterMutate = false
-				void this.refreshAndSelect(this.requestedTargetPath, true)
-			}
+			// Resume the interrupted scan and honor any explicit target opened during the write.
+			void this.refreshAndSelect(this.requestedTargetPath, true)
 		}
 	}
 

@@ -922,10 +922,17 @@ describe('ConflictResolverView', () => {
 		findButton(f.view, 'Keep Copy')!.click()
 		await vi.waitFor(() => expect(resolveTrash).toBeDefined())
 
-		// New sync finishes while mutateSelected is active -> must defer refresh until mutation completes.
+		// The default next item comes first, but an explicit request should win.
+		f.seedFile('notes/01 备选 🌿.md', '当前内容')
+		await f.seedCopy('notes/01 备选 🌿.md', '副本内容')
 		f.seedFile('notes/同步新增 🚀.md', '第一行\n本地\n第三行')
 		await f.seedCopy('notes/同步新增 🚀.md', '第一行\n远端\n第三行')
 		emitEndSync({ showNotice: false, failedCount: 0, conflictCopyCount: 1 })
+
+		await f.view.setState(
+			{ targetPath: 'notes/同步新增 🚀.md', reveal: true },
+			{ history: false },
+		)
 
 		// Resolve the stale in-flight scan before completing the mutation.
 		resolveDeferredScan('<<<<<<< local\n甲\n=======\n乙\n>>>>>>> remote')
@@ -940,9 +947,9 @@ describe('ConflictResolverView', () => {
 		// Complete mutation; deferred onEndSync refresh brings in both synced & marker items.
 		resolveTrash()
 		await vi.waitFor(() =>
-			expect(f.view.contentEl.textContent?.includes('同步新增 🚀.md')).toBe(
-				true,
-			),
+			expect(
+				f.view.contentEl.querySelector('.ncr-detail-path')?.textContent,
+			).toBe('notes/同步新增 🚀.md'),
 		)
 
 		// Resolve one hunk on notes/同步新增 🚀.md, then fire onEndSync with unchanged files -> draft stays intact.
