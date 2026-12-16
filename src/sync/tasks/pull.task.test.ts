@@ -47,7 +47,7 @@ describe('ordinary pull write verification', () => {
 		{ repetitions: 1, requests: ['get'] },
 		{ repetitions: 8192, requests: ['rangeGet', 'rangeGet', 'rangeGet'] },
 	])(
-		'checks the written file without reading it back ($requests)',
+		'verifies the written bytes before returning a synced receipt ($requests)',
 		async ({ repetitions, requests }) => {
 			Object.assign(Platform, { isMobileApp: true })
 			const { vault, remote, bytes, task } = fixture(repetitions)
@@ -59,11 +59,30 @@ describe('ordinary pull write verification', () => {
 				receipt: { kind: 'synced', local: { size: bytes.byteLength } },
 			})
 			expect(stat).toHaveBeenCalledWith(localPath)
-			expect(readBinary).not.toHaveBeenCalled()
+			expect(readBinary).toHaveBeenCalledWith(localPath)
 			expect(vault.readBytesDirect(localPath)).toEqual(bytes)
 			expect(remote.ops.map(({ op }) => op)).toEqual(requests)
 		},
 	)
+
+	it('returns unverified when a same-size local edit lands before the write is witnessed', async () => {
+		const { vault, bytes, task } = fixture()
+		const writeBinary = vault.adapter.writeBinary.bind(vault.adapter)
+		const edited = new Uint8Array(bytes.byteLength)
+		edited.fill(0x45)
+		vi.spyOn(vault.adapter, 'writeBinary').mockImplementationOnce(
+			async (path, data, options) => {
+				await writeBinary(path, data, options)
+				await writeBinary(path, edited.buffer, options)
+			},
+		)
+
+		expect(await task.exec()).toEqual({
+			success: true,
+			receipt: { kind: 'unverified' },
+		})
+		expect(vault.readBytesDirect(localPath)).toEqual(edited)
+	})
 
 	it.each(['rejected', 'truncated'] as const)(
 		'reports a %s local write as a verification failure',

@@ -1,8 +1,8 @@
+import { computeTaskDigest } from '~/sync/utils/file-digest'
 import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
-import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { downloadRemoteFile } from '~/utils/chunked-download'
 import { LocalWriteVerificationError } from '~/utils/local-vault-io'
-import { statVaultItem } from '~/utils/stat-vault-item'
+import { statMatchingLocalFile, statVaultItem } from '~/utils/stat-vault-item'
 import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
 
 export default class PullTask extends BaseTask {
@@ -53,31 +53,34 @@ export default class PullTask extends BaseTask {
 			) {
 				throw new LocalWriteVerificationError(this.localPath)
 			}
-			if (!downloaded.etag) {
-				// Without an ETag, keep the local file and leave the baseline
-				// untouched for another run.
+			const verifiedLocal = await statMatchingLocalFile(
+				this.vault,
+				this.localPath,
+				downloaded.bytes,
+			).catch((error: unknown) => {
+				throw new LocalWriteVerificationError(this.localPath, error)
+			})
+			// Keep concurrent edits and leave the baseline untouched without a
+			// matching on-disk snapshot and a remote version.
+			if (!verifiedLocal || !downloaded.etag) {
 				return {
 					success: true,
 					receipt: { kind: 'unverified' },
 				} as const
 			}
-			const digest = await computeBufferDigest(
-				downloaded.bytes,
-				this.localPath,
-				this.digestOptions,
-			)
+			const digest = await computeTaskDigest(this, downloaded.bytes)
 			return {
 				success: true,
 				receipt: {
 					kind: 'synced',
-					local: localAfter,
+					local: verifiedLocal,
 					remote: {
 						path: this.localPath,
-						basename: localAfter.basename,
+						basename: verifiedLocal.basename,
 						isDir: false,
 						isDeleted: false,
 						size: downloaded.size,
-						mtime: downloaded.mtime ?? expected?.mtime ?? localAfter.mtime,
+						mtime: downloaded.mtime ?? expected?.mtime ?? verifiedLocal.mtime,
 						etag: downloaded.etag,
 					},
 					...digest,

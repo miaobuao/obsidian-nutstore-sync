@@ -36,6 +36,7 @@
 		"@codemirror/state": "6.7.6",
 		"@codemirror/view": "6.43.15",
 		"@modelcontextprotocol/sdk": "^1.31.0",
+		"@noble/hashes": "^2.5.0",
 		"@nutstore/sso-js": "workspace:*",
 		"@solid-primitives/i18n": "^2.2.1",
 		"@tanstack/solid-virtual": "^3.13.37",

@@ -1,6 +1,7 @@
+import { computeTaskDigest } from '~/sync/utils/file-digest'
 import { hasKnownFileSize, StatModel } from '~/model/stat.model'
 import { SyncRecordModel } from '~/model/sync-record.model'
-import { computeBufferDigest } from '~/sync/utils/file-digest'
+import { pushLocalFile, readLocalFileSnapshot, verifyUpload } from './push.task'
 import { matchMergeEngine } from '../core/merge-engines/router'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
 import {
@@ -8,12 +9,7 @@ import {
 	fetchRemoteFileBytes,
 	uploadRemoteFile,
 } from '~/utils/chunked-download'
-import { isSameTime } from '~/utils/is-same-time'
-import {
-	existsLocalPath,
-	readLocalBinary,
-	writeLocalBinary,
-} from '~/utils/local-vault-io'
+import { writeLocalBinary } from '~/utils/local-vault-io'
 import { statMatchingLocalFile, statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { resolveAutoMerge } from '../core/merge-utils'
@@ -113,11 +109,7 @@ export default class ConflictResolveTask extends BaseTask {
 						receipt: { kind: 'unverified' },
 					} as const
 				}
-				const digest = await computeBufferDigest(
-					new ArrayBuffer(0),
-					this.localPath,
-					this.digestOptions,
-				)
+				const digest = await computeTaskDigest(this, new ArrayBuffer(0))
 				return {
 					success: true,
 					receipt: {
@@ -133,7 +125,7 @@ export default class ConflictResolveTask extends BaseTask {
 				case ConflictStrategy.NoConflictMerge:
 					return await this.execMerge(remote)
 				case ConflictStrategy.LocalPriority:
-					return await this.execLocalPriority(remote)
+					return await pushLocalFile(this, remote.etag)
 				case ConflictStrategy.ServerPriority:
 					return await this.execServerPriority(remote)
 				default: {
@@ -149,86 +141,6 @@ export default class ConflictResolveTask extends BaseTask {
 				success: false,
 				error: toTaskError(e, this),
 			}
-		}
-	}
-
-	async execLocalPriority(remote?: Extract<StatModel, { isDir: false }>) {
-		try {
-			const exists = await existsLocalPath(this.vault, this.localPath)
-			if (!exists) {
-				return {
-					success: false,
-					error: toTaskError(
-						new Error('cannot find file in local fs: ' + this.localPath),
-						this,
-					),
-				}
-			}
-			const localBefore = await statVaultItem(this.vault, this.localPath)
-			if (!localBefore || localBefore.isDir) {
-				throw new Error('cannot find file in local fs: ' + this.localPath)
-			}
-			const localContent = await readLocalBinary(this.vault, this.localPath)
-			const localAfterRead = await statVaultItem(this.vault, this.localPath)
-			const uploaded = await uploadRemoteFile({
-				webdav: this.webdav,
-				remotePath: this.remotePath,
-				content: localContent,
-				ifMatch: remote?.etag,
-			})
-
-			const localUnchanged =
-				localAfterRead &&
-				!localAfterRead.isDir &&
-				isSameTime(localAfterRead.mtime, localBefore.mtime) &&
-				localAfterRead.size === localContent.byteLength
-			if (!localUnchanged) {
-				return {
-					success: true,
-					receipt: { kind: 'unverified' },
-				} as const
-			}
-
-			try {
-				const remoteStat = await statWebDAVItem(this.webdav, this.remotePath)
-				if (
-					remoteStat.isDir ||
-					!remoteStat.etag ||
-					!hasKnownFileSize(remoteStat) ||
-					remoteStat.size !== localContent.byteLength ||
-					(uploaded.etag && remoteStat.etag !== uploaded.etag)
-				) {
-					return {
-						success: true,
-						receipt: { kind: 'unverified' },
-					} as const
-				}
-				const digest = await computeBufferDigest(
-					localContent,
-					this.localPath,
-					this.digestOptions,
-				)
-				return {
-					success: true,
-					receipt: {
-						kind: 'synced',
-						local: localBefore,
-						remote: { ...remoteStat, path: this.localPath },
-						...digest,
-					},
-				} as const
-			} catch {
-				return {
-					success: true,
-					receipt: { kind: 'unverified' },
-				} as const
-			}
-		} catch (e) {
-			this.logger.error(
-				`[ConflictResolve/LocalPriority] failed: ${this.localPath}`,
-				e,
-			)
-			return { success: false, error: toTaskError(e, this) }
 		}
 	}
 
@@ -248,23 +160,18 @@ export default class ConflictResolveTask extends BaseTask {
 				mobileAppDownloadFileChunkSize:
 					this.options.mobileAppDownloadFileChunkSize,
 			})
-			const localAfter = await statVaultItem(this.vault, this.localPath)
-			if (
-				!downloaded.etag ||
-				!localAfter ||
-				localAfter.isDir ||
-				localAfter.size !== downloaded.size
-			) {
+			const localAfter = await statMatchingLocalFile(
+				this.vault,
+				this.localPath,
+				downloaded.bytes,
+			)
+			if (!downloaded.etag || !localAfter) {
 				return {
 					success: true,
 					receipt: { kind: 'unverified' },
 				} as const
 			}
-			const digest = await computeBufferDigest(
-				downloaded.bytes,
-				this.localPath,
-				this.digestOptions,
-			)
+			const digest = await computeTaskDigest(this, downloaded.bytes)
 			return {
 				success: true,
 				receipt: {
@@ -288,35 +195,11 @@ export default class ConflictResolveTask extends BaseTask {
 		}
 	}
 
-	private async readLocalMergeSnapshot(): Promise<{
-		localBefore: Extract<StatModel, { isDir: false }>
-		localBuffer: ArrayBuffer
-		localSnapshotValid: boolean
-	}> {
-		const exists = await existsLocalPath(this.vault, this.localPath)
-		if (!exists) {
-			throw new Error('cannot find file in local fs: ' + this.localPath)
-		}
-		const localBefore = await statVaultItem(this.vault, this.localPath)
-		if (!localBefore || localBefore.isDir) {
-			throw new Error('cannot find file in local fs: ' + this.localPath)
-		}
-		const localBuffer = await readLocalBinary(this.vault, this.localPath)
-		const localAfterRead = await statVaultItem(this.vault, this.localPath)
-		const localSnapshotValid =
-			!!localAfterRead &&
-			!localAfterRead.isDir &&
-			localAfterRead.mtime === localBefore.mtime &&
-			localBefore.size === localBuffer.byteLength &&
-			localAfterRead.size === localBuffer.byteLength
-		return { localBefore, localBuffer, localSnapshotValid }
-	}
-
 	async execMerge(
 		resolvedRemote: Extract<StatModel, { isDir: false }>,
 	): Promise<TaskResult> {
 		try {
-			let snapshot = await this.readLocalMergeSnapshot()
+			let snapshot = await readLocalFileSnapshot(this)
 
 			const fetched = await fetchRemoteFileBytes({
 				webdav: this.webdav,
@@ -347,7 +230,7 @@ export default class ConflictResolveTask extends BaseTask {
 			for (let attempt = 0; attempt < maxLocalRemergeAttempts; attempt++) {
 				if (attempt > 0) {
 					try {
-						snapshot = await this.readLocalMergeSnapshot()
+						snapshot = await readLocalFileSnapshot(this)
 					} catch {
 						return {
 							success: true,
@@ -355,7 +238,8 @@ export default class ConflictResolveTask extends BaseTask {
 						} as const
 					}
 				}
-				const { localBefore, localBuffer, localSnapshotValid } = snapshot
+				if (!snapshot) continue
+				const { localBefore, localBuffer } = snapshot
 				const canRetryRemerge = attempt + 1 < maxLocalRemergeAttempts
 				const isLocalSnapshotCurrent = () =>
 					statMatchingLocalFile(
@@ -372,18 +256,14 @@ export default class ConflictResolveTask extends BaseTask {
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					if (!localSnapshotValid || !(await isLocalSnapshotCurrent())) {
+					if (!(await isLocalSnapshotCurrent())) {
 						if (canRetryRemerge) continue
 						return {
 							success: true,
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					const digest = await computeBufferDigest(
-						localBuffer,
-						this.localPath,
-						this.digestOptions,
-					)
+					const digest = await computeTaskDigest(this, localBuffer)
 					return {
 						success: true,
 						receipt: {
@@ -417,7 +297,7 @@ export default class ConflictResolveTask extends BaseTask {
 								hasBase: decodedBaseText !== null,
 							})
 
-				if (!localSnapshotValid || !(await isLocalSnapshotCurrent())) {
+				if (!(await isLocalSnapshotCurrent())) {
 					if (canRetryRemerge) continue
 					return { success: true, receipt: { kind: 'unverified' } }
 				}
@@ -472,23 +352,18 @@ export default class ConflictResolveTask extends BaseTask {
 					await writeLocalBinary(this.vault, this.localPath, remoteBuffer, {
 						verify: 'bytes',
 					})
-					const localAfter = await statVaultItem(this.vault, this.localPath)
-					if (
-						!pinnedRemote.etag ||
-						!localAfter ||
-						localAfter.isDir ||
-						localAfter.size !== remoteBuffer.byteLength
-					) {
+					const localAfter = await statMatchingLocalFile(
+						this.vault,
+						this.localPath,
+						remoteBuffer,
+					)
+					if (!pinnedRemote.etag || !localAfter) {
 						return {
 							success: true,
 							receipt: { kind: 'unverified' },
 						} as const
 					}
-					const digest = await computeBufferDigest(
-						remoteBuffer,
-						this.localPath,
-						this.digestOptions,
-					)
+					const digest = await computeTaskDigest(this, remoteBuffer)
 					return {
 						success: true,
 						receipt: {
@@ -531,12 +406,12 @@ export default class ConflictResolveTask extends BaseTask {
 					await writeLocalBinary(this.vault, this.localPath, uploadBytes, {
 						verify: 'bytes',
 					})
-					const localAfter = await statVaultItem(this.vault, this.localPath)
-					if (
-						!localAfter ||
-						localAfter.isDir ||
-						localAfter.size !== uploadBytes.byteLength
-					) {
+					const localAfter = await statMatchingLocalFile(
+						this.vault,
+						this.localPath,
+						uploadBytes,
+					)
+					if (!localAfter) {
 						return {
 							success: true,
 							receipt: { kind: 'unverified' },
@@ -554,40 +429,7 @@ export default class ConflictResolveTask extends BaseTask {
 					recordedLocal = localBefore
 				}
 
-				try {
-					const remoteStat = await statWebDAVItem(this.webdav, this.remotePath)
-					if (
-						remoteStat.isDir ||
-						!remoteStat.etag ||
-						!hasKnownFileSize(remoteStat) ||
-						remoteStat.size !== uploadBytes.byteLength ||
-						(uploaded.etag && remoteStat.etag !== uploaded.etag)
-					) {
-						return {
-							success: true,
-							receipt: { kind: 'unverified' },
-						} as const
-					}
-					const digest = await computeBufferDigest(
-						uploadBytes,
-						this.localPath,
-						this.digestOptions,
-					)
-					return {
-						success: true,
-						receipt: {
-							kind: 'synced',
-							local: recordedLocal,
-							remote: { ...remoteStat, path: this.localPath },
-							...digest,
-						},
-					} as const
-				} catch {
-					return {
-						success: true,
-						receipt: { kind: 'unverified' },
-					} as const
-				}
+				return verifyUpload(this, recordedLocal, uploadBytes, uploaded.etag)
 			}
 
 			return {

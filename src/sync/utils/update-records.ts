@@ -19,10 +19,9 @@ import type {
 import { shouldStoreBase } from '~/sync/core/path-classifier'
 import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { AsyncMutex } from '~/utils/async-lock'
-import { isSameTime } from '~/utils/is-same-time'
+import { hasFileMetadataChanged } from '~/sync/core/file-changes'
 import { isSub } from '~/utils/is-sub'
-import { readLocalBinary } from '~/utils/local-vault-io'
-import { statVaultItem } from '~/utils/stat-vault-item'
+import { readStableLocalBytes, statVaultItem } from '~/utils/stat-vault-item'
 import RemoveRemoteRecursivelyTask from '../tasks/remove-remote-recursively.task'
 
 type PreparedRecordUpdate =
@@ -30,7 +29,7 @@ type PreparedRecordUpdate =
 			kind: 'move'
 			fromLocalPath: string
 			localPath: string
-			nextRecord?: SyncRecordModel
+			nextRecord: SyncRecordModel
 	  }
 	| {
 			kind: 'removeRecursive'
@@ -49,24 +48,28 @@ type PreparedRecordUpdate =
 async function computeFileDigest(
 	vault: Vault,
 	localPath: string,
-	fileSize: number,
+	expected: Extract<SyncRecordModel['local'], { isDir: false }>,
 	largeFileHashMutex: AsyncMutex,
 	syncRecord: SyncRecord,
 ): Promise<{ base?: { key: string }; contentHash?: string }> {
 	const shouldHash =
 		shouldStoreBase(localPath, vault.configDir) ||
-		fileSize <= getMaxHashBytes(Platform.isMobile)
+		expected.size <= getMaxHashBytes(Platform.isMobile)
 	if (!shouldHash) {
 		return {}
 	}
 	const run = async () => {
-		const buffer = await readLocalBinary(vault, localPath)
+		const current = await statVaultItem(vault, localPath)
+		if (!current || current.isDir || hasFileMetadataChanged(current, expected))
+			return {}
+		const buffer = await readStableLocalBytes(vault, current)
+		if (!buffer) return {}
 		return await computeBufferDigest(buffer, localPath, {
 			configDir: vault.configDir,
 			storeBase: (bytes) => syncRecord.storage.storeBase(bytes),
 		})
 	}
-	return fileSize >= LARGE_HASH_SERIALIZE_BYTES
+	return expected.size >= LARGE_HASH_SERIALIZE_BYTES
 		? await largeFileHashMutex.runExclusive(run)
 		: await run()
 }
@@ -215,96 +218,54 @@ export async function updateMtimeInRecord(
 						}
 
 						if (receipt?.kind === 'synced') {
-							if (receipt.movedFromLocalPath) {
-								const previousRecord = records.get(receipt.movedFromLocalPath)
-								const localStat = receipt.local
-								let base = receipt.base
-								let contentHash =
-									receipt.contentHash ??
-									(previousRecord
-										? getRecordContentHash(previousRecord)
-										: undefined)
+							const { local, remote, movedFromLocalPath } = receipt
+							const moved = movedFromLocalPath
+								? records.get(movedFromLocalPath)
+								: undefined
+							const reuseBase =
+								movedFromLocalPath &&
+								!local.isDir &&
+								shouldStoreBase(localPath, vault.configDir)
+							let base = receipt.base ?? (reuseBase ? moved?.base : undefined)
+							let contentHash =
+								getRecordContentHash(receipt) ??
+								(moved && getRecordContentHash(moved))
 
-								if (
-									!localStat.isDir &&
-									shouldStoreBase(localPath, vault.configDir)
-								) {
-									if (!base && previousRecord?.base) {
-										base = previousRecord.base
-										contentHash ??= base.key
-									} else if (!base && !cancelled) {
-										const currentLocal = await statVaultItem(vault, localPath)
-										const unchangedSinceReceipt =
-											currentLocal &&
-											!currentLocal.isDir &&
-											isSameTime(currentLocal.mtime, localStat.mtime) &&
-											currentLocal.size === localStat.size
-										if (unchangedSinceReceipt) {
-											const digest = await computeFileDigest(
-												vault,
-												localPath,
-												localStat.size,
-												largeFileHashMutex,
-												syncRecord,
-											)
-											base = digest.base
-											contentHash = digest.contentHash
-										}
-									}
-								} else if (!localStat.isDir && !contentHash && !cancelled) {
-									const currentLocal = await statVaultItem(vault, localPath)
-									const unchangedSinceReceipt =
-										currentLocal &&
-										!currentLocal.isDir &&
-										isSameTime(currentLocal.mtime, localStat.mtime) &&
-										currentLocal.size === localStat.size
-									if (unchangedSinceReceipt) {
-										const digest = await computeFileDigest(
-											vault,
-											localPath,
-											localStat.size,
-											largeFileHashMutex,
-											syncRecord,
-										)
-										contentHash = digest.contentHash
-									}
-								}
-
-								return {
-									kind: 'move',
-									fromLocalPath: receipt.movedFromLocalPath,
+							// A move to a mergeable path may need a new base. A later
+							// local edit must never replace the digest witnessed by MOVE.
+							if (
+								!cancelled &&
+								!local.isDir &&
+								!base &&
+								(!contentHash || reuseBase)
+							) {
+								const digest = await computeFileDigest(
+									vault,
 									localPath,
-									nextRecord: {
-										local: localStat,
-										remote: receipt.remote,
-										base,
-										contentHash,
-									},
-								}
-							}
-
-							let base = receipt.base
-							let contentHash = receipt.contentHash
-							if (!receipt.local.isDir && !contentHash && !base && !cancelled) {
-								const currentLocal = await statVaultItem(vault, localPath)
-								const unchangedSinceReceipt =
-									currentLocal &&
-									!currentLocal.isDir &&
-									isSameTime(currentLocal.mtime, receipt.local.mtime) &&
-									currentLocal.size === receipt.local.size
-								if (unchangedSinceReceipt) {
-									const digest = await computeFileDigest(
-										vault,
-										localPath,
-										receipt.local.size,
-										largeFileHashMutex,
-										syncRecord,
-									)
+									local,
+									largeFileHashMutex,
+									syncRecord,
+								)
+								if (!contentHash || contentHash === digest.contentHash) {
 									base = digest.base
 									contentHash = digest.contentHash
 								}
 							}
 
+							const nextRecord: SyncRecordModel = {
+								local,
+								remote,
+								...(base ? { base } : {}),
+								...(contentHash ? { contentHash } : {}),
+							}
+							if (movedFromLocalPath) {
+								return {
+									kind: 'move',
+									fromLocalPath: movedFromLocalPath,
+									localPath,
+									nextRecord,
+								}
+							}
 							const previous = records.get(localPath)
 							const conflictBase =
 								receipt.conflictBase ??
@@ -313,17 +274,8 @@ export async function updateMtimeInRecord(
 								contentHash === getRecordContentHash(previous)
 									? previous.conflictBase
 									: undefined)
-							return {
-								kind: 'set',
-								localPath,
-								nextRecord: {
-									local: receipt.local,
-									remote: receipt.remote,
-									...(base ? { base } : {}),
-									...(contentHash ? { contentHash } : {}),
-									...(conflictBase ? { conflictBase } : {}),
-								},
-							}
+							if (conflictBase) nextRecord.conflictBase = conflictBase
+							return { kind: 'set', localPath, nextRecord }
 						}
 
 						// Directory creation tasks (`MkdirRemoteTask`, `MkdirsRemoteTask`, `MkdirLocalTask`)
@@ -368,9 +320,7 @@ export async function updateMtimeInRecord(
 				switch (update.kind) {
 					case 'move':
 						records.delete(update.fromLocalPath)
-						if (update.nextRecord) {
-							records.set(update.localPath, update.nextRecord)
-						}
+						records.set(update.localPath, update.nextRecord)
 						break
 					case 'removeRecursive':
 						for (const [k, record] of records) {

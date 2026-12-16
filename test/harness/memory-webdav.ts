@@ -56,11 +56,8 @@ interface DeltaLogEntry {
 }
 
 export function computeContentEtag(bytes: Uint8Array): string {
-	return createHash('sha256')
-		.update(bytes)
-		.digest()
-		.subarray(0, 16)
-		.toString('base64url')
+	const sha256 = createHash('sha256').update(bytes).digest()
+	return createHash('md5').update(sha256).digest('base64url')
 }
 
 const escapeXml = (s: string) =>

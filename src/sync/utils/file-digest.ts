@@ -1,10 +1,7 @@
 import { Platform } from 'obsidian'
-import {
-	getMaxHashBytes,
-	LARGE_HASH_SERIALIZE_BYTES,
-} from '~/model/sync-record.model'
+import { getMaxHashBytes } from '~/model/sync-record.model'
 import { shouldStoreBase } from '~/sync/core/path-classifier'
-import { AsyncMutex } from '~/utils/async-lock'
+import type { BaseTask } from '~/sync/tasks/task.interface'
 import { sha256Base64 } from '~/utils/sha256'
 
 /**
@@ -16,25 +13,20 @@ export async function computeBufferDigest(
 	localPath: string,
 	options: {
 		configDir?: string
-		largeFileHashMutex?: AsyncMutex
 		storeBase: (bytes: ArrayBuffer) => Promise<string>
 	},
 ): Promise<{ base?: { key: string }; contentHash?: string }> {
-	const storeBase = shouldStoreBase(localPath, options.configDir)
-	const shouldHash =
-		storeBase || buffer.byteLength <= getMaxHashBytes(Platform.isMobile)
-	if (!shouldHash) {
-		return {}
+	if (shouldStoreBase(localPath, options.configDir)) {
+		const key = await options.storeBase(buffer)
+		return { base: { key }, contentHash: key }
 	}
-	const run = async () => {
-		if (storeBase) {
-			const key = await options.storeBase(buffer)
-			return { base: { key }, contentHash: key }
-		}
-		return { contentHash: await sha256Base64(buffer) }
-	}
-	return options.largeFileHashMutex &&
-		buffer.byteLength >= LARGE_HASH_SERIALIZE_BYTES
-		? await options.largeFileHashMutex.runExclusive(run)
-		: await run()
+	if (buffer.byteLength > getMaxHashBytes(Platform.isMobile)) return {}
+	return { contentHash: await sha256Base64(buffer) }
+}
+
+export function computeTaskDigest(task: BaseTask, bytes: ArrayBuffer) {
+	return computeBufferDigest(bytes, task.localPath, {
+		configDir: task.vault.configDir,
+		storeBase: (data) => task.syncRecord.storage.storeBase(data),
+	})
 }

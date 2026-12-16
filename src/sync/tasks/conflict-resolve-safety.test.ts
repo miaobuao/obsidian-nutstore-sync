@@ -301,4 +301,46 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 			}
 		}
 	})
+
+	it('does not record local-priority upload as synced when a concurrent same-size overwrite lands after PUT', async () => {
+		const clock = createMemoryClock()
+		const vault = new MemoryVault({ clock })
+		const remote = new MemoryWebDAV({ clock })
+		remote.seedDir(REMOTE_BASE_DIR)
+		const filePath = '冲突样本 🌱.md'
+		const localText = 'alpha 中文 🌱\n'
+		const remoteText = 'bravo 中文 📘\n'
+		expect(new TextEncoder().encode(localText).byteLength).toBe(
+			new TextEncoder().encode(remoteText).byteLength,
+		)
+		vault.seedFile(filePath, localText)
+		remote.seedFile(`${REMOTE_BASE_DIR}/${filePath}`, remoteText)
+		let overwritten = false
+		remote.onAfterOp = (op) => {
+			if (
+				!overwritten &&
+				op.op === 'put' &&
+				op.path === `${REMOTE_BASE_DIR}/${filePath}`
+			) {
+				overwritten = true
+				remote.seedFile(`${REMOTE_BASE_DIR}/${filePath}`, remoteText)
+			}
+		}
+		const task = new ConflictResolveTask({
+			vault: vault.vault,
+			webdav: remote.client,
+			syncRecord: records(vault),
+			logger,
+			remoteBaseDir: REMOTE_BASE_DIR,
+			localPath: filePath,
+			remotePath: filePath,
+			strategy: ConflictStrategy.LocalPriority,
+		})
+
+		expect(await task.exec()).toEqual({
+			success: true,
+			receipt: { kind: 'unverified' },
+		})
+		expect(overwritten).toBe(true)
+	})
 })

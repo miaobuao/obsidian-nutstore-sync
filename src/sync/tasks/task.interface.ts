@@ -71,14 +71,6 @@ export abstract class BaseTask {
 		return this.options.syncRecord
 	}
 
-	protected get digestOptions() {
-		return {
-			configDir: this.vault.configDir,
-			storeBase: (bytes: ArrayBuffer) =>
-				this.syncRecord.storage.storeBase(bytes),
-		}
-	}
-
 	get webdav() {
 		return this.options.webdav
 	}

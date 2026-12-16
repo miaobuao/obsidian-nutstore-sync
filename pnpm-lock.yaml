@@ -43,6 +43,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.31.0
         version: 1.32.1(@cfworker/json-schema@4.1.1)(supports-color@8.1.1)(zod@4.6.7)
+      '@noble/hashes':
+        specifier: ^2.5.0
+        version: 2.5.0
       '@nutstore/sso-js':
         specifier: workspace:*
         version: link:packages/sso-js
@@ -166,7 +169,7 @@ importers:
         version: 1.0.3
       '@vitest/coverage-v8':
         specifier: ^3.2.7
-        version: 3.2.7(supports-color@8.1.1)(vitest@3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1)(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0))
+        version: 3.2.7(supports-color@8.1.1)(vitest@3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1(@noble/hashes@2.5.0))(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0))
       baseline-browser-mapping:
         specifier: ^2.11.21
         version: 2.11.21
@@ -202,7 +205,7 @@ importers:
         version: 2.7.0
       jsdom:
         specifier: ^30.0.1
-        version: 30.0.1
+        version: 30.0.1(@noble/hashes@2.5.0)
       lefthook:
         specifier: ^2.1.12
         version: 2.1.12
@@ -244,7 +247,7 @@ importers:
         version: 7.3.6(@types/node@16.18.126)(jiti@2.7.0)(sass-embedded@1.104.0)(sass@1.104.0)(yaml@2.9.0)
       vitest:
         specifier: ^3.2.7
-        version: 3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1)(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0)
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1(@noble/hashes@2.5.0))(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0)
 
   packages/sso-js: {}
 
@@ -1102,6 +1105,10 @@ packages:
   '@napi-rs/nice@1.1.1':
     resolution: {integrity: sha512-xJIPs+bYuc9ASBl+cvGsKbGrJmS6fAKaSZCnT0lhahT5rhA2VVy9/EcIgd2JhtEuFOJNx7UHNn/qiTPTY4nrQw==}
     engines: {node: '>= 10'}
+
+  '@noble/hashes@2.5.0':
+    resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
+    engines: {node: '>= 20.19.0'}
 
   '@nodable/entities@3.0.0':
     resolution: {integrity: sha512-8L9xFeTYKhm49xfIypoe2W5wV1m/3Z58kT+7kR9A8OyFxcPduI4VmxaUMQyKYrRjUoLLSXv6EKKID5Tvj9cUVw==}
@@ -5541,7 +5548,9 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@exodus/bytes@1.15.1': {}
+  '@exodus/bytes@1.15.1(@noble/hashes@2.5.0)':
+    optionalDependencies:
+      '@noble/hashes': 2.5.0
 
   '@gfx/zopfli@1.0.15':
     dependencies:
@@ -5751,6 +5760,8 @@ snapshots:
       '@napi-rs/nice-win32-ia32-msvc': 1.1.1
       '@napi-rs/nice-win32-x64-msvc': 1.1.1
     optional: true
+
+  '@noble/hashes@2.5.0': {}
 
   '@nodable/entities@3.0.0': {}
 
@@ -6383,7 +6394,7 @@ snapshots:
 
   '@vercel/oidc@3.2.0': {}
 
-  '@vitest/coverage-v8@3.2.7(supports-color@8.1.1)(vitest@3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1)(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0))':
+  '@vitest/coverage-v8@3.2.7(supports-color@8.1.1)(vitest@3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1(@noble/hashes@2.5.0))(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0))':
     dependencies:
       '@ampproject/remapping': 2.3.0
       '@bcoe/v8-coverage': 1.0.2
@@ -6398,7 +6409,7 @@ snapshots:
       std-env: 3.10.0
       test-exclude: 7.0.2
       tinyrainbow: 2.0.0
-      vitest: 3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1)(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0)
+      vitest: 3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1(@noble/hashes@2.5.0))(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -6988,10 +6999,10 @@ snapshots:
 
   data-uri-to-buffer@4.0.1: {}
 
-  data-urls@7.0.0:
+  data-urls@7.0.0(@noble/hashes@2.5.0):
     dependencies:
       whatwg-mimetype: 5.0.0
-      whatwg-url: 16.0.1
+      whatwg-url: 16.0.1(@noble/hashes@2.5.0)
     transitivePeerDependencies:
       - '@noble/hashes'
 
@@ -7942,9 +7953,9 @@ snapshots:
 
   hot-patcher@2.0.1: {}
 
-  html-encoding-sniffer@6.0.0:
+  html-encoding-sniffer@6.0.0(@noble/hashes@2.5.0):
     dependencies:
-      '@exodus/bytes': 1.15.1
+      '@exodus/bytes': 1.15.1(@noble/hashes@2.5.0)
     transitivePeerDependencies:
       - '@noble/hashes'
 
@@ -8220,17 +8231,17 @@ snapshots:
 
   js-tokens@9.0.1: {}
 
-  jsdom@30.0.1:
+  jsdom@30.0.1(@noble/hashes@2.5.0):
     dependencies:
       '@asamuzakjp/css-color': 6.0.7
       '@asamuzakjp/dom-selector': 8.3.2
       '@bramus/specificity': 2.4.2
       '@csstools/css-syntax-patches-for-csstree': 1.1.12(css-tree@3.2.1)
-      '@exodus/bytes': 1.15.1
+      '@exodus/bytes': 1.15.1(@noble/hashes@2.5.0)
       css-tree: 3.2.1
-      data-urls: 7.0.0
+      data-urls: 7.0.0(@noble/hashes@2.5.0)
       decimal.js: 10.6.0
-      html-encoding-sniffer: 6.0.0
+      html-encoding-sniffer: 6.0.0(@noble/hashes@2.5.0)
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.5.2
       parse5: 8.0.1
@@ -8241,7 +8252,7 @@ snapshots:
       w3c-xmlserializer: 5.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
-      whatwg-url: 17.1.1
+      whatwg-url: 17.1.1(@noble/hashes@2.5.0)
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - '@noble/hashes'
@@ -10140,7 +10151,7 @@ snapshots:
     optionalDependencies:
       vite: 7.3.6(@types/node@16.18.126)(jiti@2.7.0)(sass-embedded@1.104.0)(sass@1.104.0)(yaml@2.9.0)
 
-  vitest@3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1)(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0):
+  vitest@3.2.7(@types/debug@4.1.13)(@types/node@16.18.126)(jiti@2.7.0)(jsdom@30.0.1(@noble/hashes@2.5.0))(sass-embedded@1.104.0)(sass@1.104.0)(supports-color@8.1.1)(yaml@2.9.0):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/expect': 3.2.7
@@ -10168,7 +10179,7 @@ snapshots:
     optionalDependencies:
       '@types/debug': 4.1.13
       '@types/node': 16.18.126
-      jsdom: 30.0.1
+      jsdom: 30.0.1(@noble/hashes@2.5.0)
     transitivePeerDependencies:
       - jiti
       - less
@@ -10231,17 +10242,17 @@ snapshots:
 
   whatwg-mimetype@5.0.0: {}
 
-  whatwg-url@16.0.1:
+  whatwg-url@16.0.1(@noble/hashes@2.5.0):
     dependencies:
-      '@exodus/bytes': 1.15.1
+      '@exodus/bytes': 1.15.1(@noble/hashes@2.5.0)
       tr46: 6.0.0
       webidl-conversions: 8.0.1
     transitivePeerDependencies:
       - '@noble/hashes'
 
-  whatwg-url@17.1.1:
+  whatwg-url@17.1.1(@noble/hashes@2.5.0):
     dependencies:
-      '@exodus/bytes': 1.15.1
+      '@exodus/bytes': 1.15.1(@noble/hashes@2.5.0)
       tr46: 6.0.0
       webidl-conversions: 8.0.1
     transitivePeerDependencies:

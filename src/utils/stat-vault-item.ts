@@ -71,13 +71,23 @@ export async function statMatchingLocalFile(
 		(mtime !== undefined && before.mtime !== mtime)
 	)
 		return
-	if (!arrayBufferEquals(await readLocalBinary(vault, path), bytes)) return
-	const after = await statVaultItem(vault, path, { adapterOnly: true })
+	const current = await readStableLocalBytes(vault, before)
+	if (current && arrayBufferEquals(current, bytes)) return before
+}
+
+/** Accept bytes only if the file still matches the stat taken before the read. */
+export async function readStableLocalBytes(
+	vault: Vault,
+	before: Extract<StatModel, { isDir: false }>,
+) {
+	const bytes = await readLocalBinary(vault, before.path)
+	const after = await statVaultItem(vault, before.path, { adapterOnly: true })
 	if (
 		after &&
 		!after.isDir &&
 		after.mtime === before.mtime &&
-		after.size === before.size
+		after.size === before.size &&
+		bytes.byteLength === before.size
 	)
-		return after
+		return bytes
 }

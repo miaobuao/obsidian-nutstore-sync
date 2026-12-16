@@ -7,6 +7,7 @@ import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
 import type { SyncRecordModel } from '~/model/sync-record.model'
 import type { SyncLocalState } from '~/storage/sync-state'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
+import { contentEtagFromHash } from '~/utils/content-etag'
 import {
 	fetchRemoteFileBytes,
 	uploadRemoteFile,
@@ -19,7 +20,7 @@ import {
 } from '~/utils/local-vault-io'
 import { extractHttpStatus } from '~/utils/nutstore-dav-error'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
-import { sha256Hex } from '~/utils/sha256'
+import { sha256Base64 } from '~/utils/sha256'
 import { statMatchingLocalFile, statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { computeBufferDigest } from '../utils/file-digest'
@@ -101,9 +102,14 @@ export function matchesConflictCopyHash(
 	pathHash: string,
 	contentHash: string,
 ): boolean {
+	return conflictCopyHash(contentHash) === pathHash
+}
+
+function conflictCopyHash(contentHash: string): string {
 	const prefix = toUint8Array(contentHash).subarray(0, COPY_HASH_LENGTH / 2)
-	const hex = Array.from(prefix, (byte) => byte.toString(16).padStart(2, '0'))
-	return hex.join('') === pathHash
+	return Array.from(prefix, (byte) => byte.toString(16).padStart(2, '0')).join(
+		'',
+	)
 }
 
 type FileStat = Extract<StatModel, { isDir: false }>
@@ -111,12 +117,12 @@ type FileStat = Extract<StatModel, { isDir: false }>
 function matchesCopy(
 	stat: StatModel,
 	size: number,
-	etag?: string | null,
+	expectedEtag: string,
 ): stat is FileStat & { etag: string } {
 	return (
 		!stat.isDir &&
 		!!stat.etag &&
-		(!etag || stat.etag === etag) &&
+		stat.etag === expectedEtag &&
 		hasKnownFileSize(stat) &&
 		stat.size === size
 	)
@@ -127,16 +133,17 @@ async function publishRemoteCopy(
 	path: string,
 	staging: string,
 	bytes: ArrayBuffer,
+	expectedEtag: string,
 ) {
 	let moved = false
 	try {
-		const uploaded = await uploadRemoteFile({
+		await uploadRemoteFile({
 			webdav,
 			remotePath: staging,
 			content: bytes,
 		})
 		const staged = await statWebDAVItem(webdav, staging)
-		if (!matchesCopy(staged, bytes.byteLength, uploaded.etag))
+		if (!matchesCopy(staged, bytes.byteLength, expectedEtag))
 			throw new Error(`Could not verify staged conflict copy: ${path}`)
 		try {
 			await webdav.moveFile(staging, path, { overwrite: false })
@@ -144,7 +151,7 @@ async function publishRemoteCopy(
 		} catch (error) {
 			if (extractHttpStatus(error) !== 409) throw error
 			const existing = await statWebDAVItem(webdav, path)
-			if (!matchesCopy(existing, bytes.byteLength)) throw error
+			if (!matchesCopy(existing, bytes.byteLength, expectedEtag)) throw error
 			const fetched = await fetchRemoteFileBytes({
 				webdav,
 				remotePath: path,
@@ -152,9 +159,7 @@ async function publishRemoteCopy(
 				expectedEtag: existing.etag,
 			})
 			if (!arrayBufferEquals(fetched.bytes, bytes)) throw error
-			return existing
 		}
-		return staged
 	} finally {
 		if (!moved)
 			await webdav.deleteFile(staging).catch((error: unknown) => {
@@ -185,10 +190,8 @@ export async function publishSafeConflictCopy(
 		throw new Error(`Conflict copies are not available for ${localPath}`)
 	if (!etag)
 		throw new Error(`Cannot verify remote conflict snapshot: ${remotePath}`)
-	const copyPath = buildConflictCopyPath(
-		localPath,
-		await sha256Hex(localBuffer),
-	)
+	const copyHash = await sha256Base64(localBuffer)
+	const copyPath = buildConflictCopyPath(localPath, conflictCopyHash(copyHash))
 	const copyKey = getPathCollisionKey(copyPath)
 	if (
 		allowsCopyPath?.(copyPath) === false ||
@@ -230,17 +233,19 @@ export async function publishSafeConflictCopy(
 	if (!(await statMatchingLocalFile(vault, copyPath, localBuffer)))
 		throw new Error(`Conflict copy path is occupied: ${copyPath}`)
 	const remoteCopyPath = join(dirname(remotePath), basename(copyPath))
-	const published = await publishRemoteCopy(
+	const copyContentEtag = contentEtagFromHash(copyHash)
+	await publishRemoteCopy(
 		webdav,
 		remoteCopyPath,
 		`${remoteCopyPath}${suffix}`,
 		localBuffer,
+		copyContentEtag,
 	)
 	const currentCopy = await statWebDAVItem(webdav, remoteCopyPath)
 	const currentOriginal = await statWebDAVItem(webdav, remotePath)
 	const localCopy = await statMatchingLocalFile(vault, copyPath, localBuffer)
 	if (
-		!matchesCopy(currentCopy, localBuffer.byteLength, published.etag) ||
+		!matchesCopy(currentCopy, localBuffer.byteLength, copyContentEtag) ||
 		!localCopy
 	)
 		throw new Error(`Conflict copy changed: ${copyPath}`)
