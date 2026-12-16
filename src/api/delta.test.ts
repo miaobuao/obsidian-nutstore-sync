@@ -34,4 +34,29 @@ describe('parseDeltaXml', () => {
 			revision: 7,
 		})
 	})
+
+	it.each([
+		['empty entry element', '<s:delta><s:entry/></s:delta>', /missing fields/],
+		[
+			'missing path',
+			'<s:delta><s:entry><s:size>1</s:size><s:isDeleted>false</s:isDeleted><s:isDir>false</s:isDir><s:modified>2026-01-02T03:04:05Z</s:modified></s:entry></s:delta>',
+			/missing path/,
+		],
+		[
+			'invalid boolean',
+			'<s:delta><s:entry><s:path>/a/示例🌱.md</s:path><s:size>1</s:size><s:isDeleted>bad</s:isDeleted><s:isDir>false</s:isDir><s:modified>2026-01-02T03:04:05Z</s:modified></s:entry></s:delta>',
+			/invalid isDeleted/,
+		],
+		[
+			'invalid size',
+			'<s:delta><s:entry><s:path>/a/示例🌱.md</s:path><s:size>-1</s:size><s:isDeleted>false</s:isDeleted><s:isDir>false</s:isDir><s:modified>2026-01-02T03:04:05Z</s:modified></s:entry></s:delta>',
+			/invalid size/,
+		],
+	])(
+		'rejects malformed %s instead of dropping it',
+		(_name, deltaXml, error) => {
+			const xml = `<?xml version="1.0" encoding="utf-8"?><s:response xmlns:s="http://nutstore.example/nsdav"><s:reset>false</s:reset><s:cursor>00ff12</s:cursor><s:hasMore>false</s:hasMore>${deltaXml}</s:response>`
+			expect(() => parseDeltaXml(xml)).toThrow(error)
+		},
+	)
 })

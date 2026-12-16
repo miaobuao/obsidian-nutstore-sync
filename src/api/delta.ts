@@ -58,11 +58,31 @@ function toBoolean(value: unknown): boolean {
 	return value === true
 }
 
-function toNumber(value: unknown): number {
+function parseRequiredBoolean(
+	value: unknown,
+	field: 'isDeleted' | 'isDir',
+	index: number,
+): boolean {
+	if (typeof value === 'boolean') return value
+	if (typeof value === 'string') {
+		const normalized = value.trim()
+		if (normalized === 'true') return true
+		if (normalized === 'false') return false
+	}
+	throw new Error(`Invalid delta entry ${index}: invalid ${field}`)
+}
+
+function parseRequiredSize(value: unknown, index: number): number {
 	const normalized = typeof value === 'string' ? value.trim() : value
-	if (normalized === '') return 0
-	const num = Number(normalized)
-	return Number.isFinite(num) ? num : 0
+	if (
+		(typeof normalized === 'number' ||
+			(typeof normalized === 'string' && normalized !== '')) &&
+		Number.isSafeInteger(Number(normalized)) &&
+		Number(normalized) >= 0
+	) {
+		return Number(normalized)
+	}
+	throw new Error(`Invalid delta entry ${index}: invalid size`)
 }
 
 function toPositiveInt(value: unknown): number | undefined {
@@ -72,6 +92,22 @@ function toPositiveInt(value: unknown): number | undefined {
 	}
 	const num = Number(normalized)
 	return Number.isSafeInteger(num) && num > 0 ? num : undefined
+}
+
+function parseRawEntries(rawDelta: unknown): RawDeltaEntry[] {
+	if (rawDelta === undefined || rawDelta === null || rawDelta === '') return []
+	if (typeof rawDelta !== 'object' || Array.isArray(rawDelta)) {
+		throw new Error('Invalid delta XML response: invalid <delta>')
+	}
+	const rawEntry = (rawDelta as { entry?: unknown }).entry
+	if (rawEntry === undefined) return []
+	const entries = Array.isArray(rawEntry) ? rawEntry : [rawEntry]
+	return entries.map((entry, index) => {
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+			throw new Error(`Invalid delta entry ${index}: missing fields`)
+		}
+		return entry as RawDeltaEntry
+	})
 }
 
 /** Parses `/nsdav/delta` XML without coercing hex cursors to numbers or URI-decoding raw paths. */
@@ -96,28 +132,26 @@ export function parseDeltaXml(xmlText: string): { response: DeltaResponse } {
 	}
 	const raw = parsed.response
 
-	const rawDelta = raw.delta
-	let rawEntries: RawDeltaEntry[] = []
-	if (rawDelta && typeof rawDelta === 'object') {
-		const rawEntry = rawDelta.entry
-		if (Array.isArray(rawEntry)) {
-			rawEntries = rawEntry.filter(
-				(item): item is RawDeltaEntry =>
-					Boolean(item) && typeof item === 'object',
-			)
-		} else if (rawEntry && typeof rawEntry === 'object') {
-			rawEntries = [rawEntry]
-		}
-	}
+	const rawEntries = parseRawEntries(raw.delta)
 
-	const entries: DeltaEntry[] = rawEntries.map((entry) => ({
-		path: decodeHtmlEntities(xmlTextValue(entry.path), { level: 'xml' }),
-		size: toNumber(entry.size),
-		isDeleted: toBoolean(entry.isDeleted),
-		isDir: toBoolean(entry.isDir),
-		modified: xmlTextValue(entry.modified).trim(),
-		revision: toPositiveInt(entry.revision),
-	}))
+	const entries: DeltaEntry[] = rawEntries.map((entry, index) => {
+		const rawPath = xmlTextValue(entry.path)
+		if (rawPath.trim() === '') {
+			throw new Error(`Invalid delta entry ${index}: missing path`)
+		}
+		const modified = xmlTextValue(entry.modified).trim()
+		if (modified === '') {
+			throw new Error(`Invalid delta entry ${index}: missing modified`)
+		}
+		return {
+			path: decodeHtmlEntities(rawPath, { level: 'xml' }),
+			size: parseRequiredSize(entry.size, index),
+			isDeleted: parseRequiredBoolean(entry.isDeleted, 'isDeleted', index),
+			isDir: parseRequiredBoolean(entry.isDir, 'isDir', index),
+			modified,
+			revision: toPositiveInt(entry.revision),
+		}
+	})
 
 	return {
 		response: {
