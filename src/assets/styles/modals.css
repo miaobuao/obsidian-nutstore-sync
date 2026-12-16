@@ -103,7 +103,8 @@
 	cursor: var(--cursor);
 }
 
-.sync-confirm-modal__choice:has(input:checked) {
+.sync-confirm-modal
+	.sync-confirm-modal__choice.sync-confirm-modal__choice--selected {
 	border-color: var(--ns-accent-border);
 	background: var(--ns-accent-bg-primary);
 }
@@ -118,10 +119,14 @@
 
 .sync-confirm-modal__rules .nutstore-sync-policy-rules thead {
 	position: absolute;
+	display: block;
 	width: 1px;
 	height: 1px;
+	margin: -1px;
+	padding: 0;
 	overflow: hidden;
-	clip-path: inset(50%);
+	border: 0;
+	white-space: nowrap;
 }
 
 .sync-confirm-modal__rules .nutstore-sync-policy-rules,
@@ -830,9 +835,10 @@
 	position: absolute;
 	width: 1px;
 	height: 1px;
-	margin: 0;
+	margin: -1px;
+	padding: 0;
 	overflow: hidden;
-	clip-path: inset(50%);
+	border: 0;
 	white-space: nowrap;
 }
 
@@ -1011,7 +1017,6 @@
 	padding: 0;
 	overflow: hidden;
 	border: 0;
-	clip-path: inset(50%);
 	white-space: nowrap;
 }
 

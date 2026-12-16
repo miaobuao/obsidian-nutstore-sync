@@ -155,6 +155,14 @@ export default class SyncConfirmModal extends Modal {
 		})
 		const update = () => {
 			const { syncPolicy, conflictStrategy } = this.#syncSelection
+			for (const choice of contentEl.querySelectorAll<HTMLElement>(
+				'.sync-confirm-modal__choice',
+			)) {
+				choice.classList.toggle(
+					'sync-confirm-modal__choice--selected',
+					choice.querySelector('input')?.checked === true,
+				)
+			}
 			const isTwoWay = syncPolicy === SyncPolicy.TwoWay
 			// Reserve the same space so directions, rules and actions never move.
 			conflicts.classList.toggle(

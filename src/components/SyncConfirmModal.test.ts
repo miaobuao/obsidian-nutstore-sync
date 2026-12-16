@@ -154,6 +154,11 @@ describe('SyncConfirmModal behavior and per-run isolation', () => {
 				expect(checked).toContain(policy)
 				expect(checked).toContain(strategy)
 				expect(
+					modal.contentEl.querySelectorAll(
+						'.sync-confirm-modal__choice--selected',
+					),
+				).toHaveLength(2)
+				expect(
 					modal.contentEl.querySelector<HTMLFieldSetElement>(
 						'.sync-confirm-modal__conflicts',
 					)?.disabled,
