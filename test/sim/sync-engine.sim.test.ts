@@ -57,6 +57,7 @@ import { obsidianRuntime } from '../obsidian-runtime'
 
 const REMOTE_BASE_DIR = '/SyncVault/'
 const decoder = new TextDecoder('utf-8')
+const encoder = new TextEncoder()
 
 const SIM_PATHS = [
 	'notes/alpha.md',
@@ -214,14 +215,13 @@ async function runSync(
 		remoteAccountId: 'sim-account',
 		remoteBaseDir: REMOTE_BASE_DIR,
 		webdav: world.remote.client,
-		signal: options?.signal,
+		signal: signal ?? new AbortController().signal,
+		mode: options?.mode ?? SyncStartMode.AUTO_SYNC,
+		syncPolicy: options?.policy ?? world.localSettings.syncPolicy,
 		conflictStrategy: options?.conflictStrategy,
 	})
 	try {
-		const res = await sync.start({
-			mode: options?.mode ?? SyncStartMode.AUTO_SYNC,
-			syncPolicy: options?.policy ?? world.localSettings.syncPolicy,
-		})
+		const res = await sync.start()
 		return { ...res, error: syncError }
 	} finally {
 		sub.unsubscribe()
@@ -1090,7 +1090,6 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		const absPath = `${REMOTE_BASE_DIR}${relPath}`
 		const versionA = 'version-alpha-内容-A\n'
 		const versionB = 'version-beta-修订-B 🌱\n'
-		const encoder = new TextEncoder()
 		const etagA = computeContentEtag(encoder.encode(versionA))
 		const etagB = computeContentEtag(encoder.encode(versionB))
 
@@ -2038,5 +2037,122 @@ describe('Sync engine deterministic simulation (DST)', () => {
 				status: 'HTTP/1.1 403 Forbidden',
 			},
 		])
+	})
+
+	it('keeps a list-unreadable remote directory protected when an unrelated delta triggers parent reconciliation', async () => {
+		const world = createSyncWorld({ policy: SyncPolicy.TwoWay })
+		const lockedDirRel = 'notes/受限目录 🔒'
+		const lockedFileRel = `${lockedDirRel}/受保护笔记 📘.md`
+		const triggerRel = 'notes/触发核验 🌱.md'
+		const triggerAbs = `${REMOTE_BASE_DIR}${triggerRel}`
+		const protectedContent = 'protected local 受保护内容 🔒'
+		world.vault.seedFile(lockedFileRel, protectedContent)
+		world.vault.seedFile(triggerRel, 'trigger v1 🌱')
+		expect((await runSync(world)).completed).toBe(true)
+
+		const encodedLockedDir = encodeURIComponent('受限目录 🔒')
+		const encodedTrigger = encodeURIComponent('触发核验 🌱.md')
+		let inject404 = false
+		const handler: typeof obsidianRuntime.requestUrlHandler = async (req) => {
+			const param = typeof req === 'string' ? { url: req } : req
+			const method = (param.method ?? 'GET').toUpperCase()
+			const depth = param.headers?.Depth ?? param.headers?.depth ?? ''
+			if (
+				method === 'PROPFIND' &&
+				depth === '0' &&
+				param.url.includes(encodedTrigger) &&
+				inject404
+			) {
+				return {
+					status: 404,
+					headers: {},
+					text: 'Not Found',
+					arrayBuffer: new ArrayBuffer(0),
+					json: null,
+				} as never
+			}
+			if (
+				method === 'PROPFIND' &&
+				depth === '1' &&
+				param.url.includes(`/notes/${encodedLockedDir}`)
+			) {
+				return {
+					status: 207,
+					headers: { 'content-type': 'application/xml' },
+					text: `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav${REMOTE_BASE_DIR}notes/${encodedLockedDir}</d:href><d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat></d:response></d:multistatus>`,
+					arrayBuffer: new ArrayBuffer(0),
+					json: null,
+				} as never
+			}
+			return await world.remote.handleRequestUrl(req)
+		}
+
+		world.remote.forceDeltaResetOnNextCall = true
+		expect(
+			(await runSync(world, { requestUrlHandler: handler })).completed,
+		).toBe(true)
+		const { value: afterFailure } = await world.storage.traversal.read()
+		expect(afterFailure?.unreadablePaths).toEqual([
+			{
+				path: `${REMOTE_BASE_DIR}${lockedDirRel}`,
+				operation: 'list',
+				status: 'HTTP/1.1 403 Forbidden',
+			},
+		])
+
+		world.clock.advance(2_000)
+		world.remote.seedFile(triggerAbs, 'trigger v2 🌱')
+		inject404 = true
+		const result = await runSync(world, { requestUrlHandler: handler })
+		expect(result).toMatchObject({ completed: true, failedCount: 0 })
+		expect(world.vault.readTextDirect(lockedFileRel)).toBe(protectedContent)
+		expect(world.vault.readTextDirect(triggerRel)).toBe('trigger v2 🌱')
+		const { value: afterReconcile } = await world.storage.traversal.read()
+		expect(afterReconcile?.unreadablePaths).toEqual([
+			{
+				path: `${REMOTE_BASE_DIR}${lockedDirRel}`,
+				operation: 'list',
+				status: 'HTTP/1.1 403 Forbidden',
+			},
+		])
+	})
+
+	it('does not reuse loose equal-size records without verified content for MOVE', async () => {
+		const world = createSyncWorld({
+			policy: SyncPolicy.TwoWay,
+			syncMode: SyncMode.LOOSE,
+		})
+		const fromPath = '笔记/原件 🌱.md'
+		const toPath = '笔记/改名 📘.md'
+		const localContent = 'alpha 中文 🌱\n'
+		const remoteContent = 'bravo 中文 📘\n'
+		expect(new TextEncoder().encode(localContent).byteLength).toBe(
+			new TextEncoder().encode(remoteContent).byteLength,
+		)
+		world.vault.seedFile(fromPath, localContent)
+		world.remote.seedFile(`${REMOTE_BASE_DIR}${fromPath}`, remoteContent)
+		expect((await runSync(world)).completed).toBe(true)
+		const looseRecord = await world.syncRecord.getRecord(fromPath)
+		expect(looseRecord).toMatchObject({
+			contentHash: await sha256Base64(encoder.encode(localContent)),
+			remote: { etag: computeContentEtag(encoder.encode(remoteContent)) },
+		})
+
+		world.clock.advance(2_000)
+		world.vault.moveDirect(fromPath, toPath)
+		world.remote.clearOps()
+		const result = await runSync(world)
+		expect(result).toMatchObject({ completed: true, failedCount: 0 })
+		expect(world.remote.ops.some((op) => op.op === 'move')).toBe(false)
+		expect(world.vault.readTextDirect(toPath)).toBe(localContent)
+		expect(
+			decoder.decode(
+				world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${toPath}`)!,
+			),
+		).toBe(localContent)
+		expect(
+			world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${fromPath}`),
+		).toBeUndefined()
+		await assertRecordsHonest(world)
 	})
 })
