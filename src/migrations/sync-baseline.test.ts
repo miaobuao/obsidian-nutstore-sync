@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it, vi } from 'vitest'
 import { MemoryVault } from '@test/harness/memory-vault'
-import { objectHash } from 'ohash'
+import { objectHash, sha256 } from 'ohash'
 import { join } from 'path-browserify'
 import type { SyncRecordModel } from '~/model/sync-record.model'
 import { getLocalStateDir } from '~/storage/local-state'
@@ -131,8 +131,10 @@ describe('sync-baseline legacy migration', () => {
 		const legacyDir = join(
 			getLocalStateDir(mem.vault.configDir),
 			'legacy-baseline',
-			namespace,
+			sha256(namespace),
 		)
+		expect(legacyDir.split('/').at(-1)).toMatch(/^[0-9a-f]{64}$/)
+		expect(legacyDir).not.toContain(namespace)
 		const bindingPath = join(legacyDir, 'binding.json')
 		await mem.vault.adapter.write(bindingPath, '{corrupted json')
 
@@ -230,7 +232,7 @@ describe('sync-baseline legacy migration', () => {
 		const evictedDir = join(
 			getLocalStateDir(mem.vault.configDir),
 			'legacy-baseline',
-			nsEvicted,
+			sha256(nsEvicted),
 		)
 		await mem.vault.adapter.write(
 			join(evictedDir, 'binding.json'),
@@ -280,7 +282,7 @@ describe('sync-baseline legacy migration', () => {
 		const markerPath = join(
 			getLocalStateDir(mem.vault.configDir),
 			'legacy-baseline',
-			namespace,
+			sha256(namespace),
 			'v1.json',
 		)
 		const readSpy = vi
@@ -345,7 +347,7 @@ describe('sync-baseline legacy migration', () => {
 		const healedStateDir = join(
 			getLocalStateDir(mem.vault.configDir),
 			'legacy-baseline',
-			healedNs,
+			sha256(healedNs),
 		)
 		const stalePath = '旧记录 目录 📁/过期条目 🧩.md'
 		const freshPath = '新基线 目录 🌿/当前条目 ✨.md'
@@ -450,7 +452,7 @@ describe('sync-baseline legacy migration', () => {
 		const markerPath = join(
 			getLocalStateDir(mem.vault.configDir),
 			'legacy-baseline',
-			namespace,
+			sha256(namespace),
 			'v1.json',
 		)
 		const readSpy = vi

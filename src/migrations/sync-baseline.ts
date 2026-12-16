@@ -1,5 +1,5 @@
 import type { Vault } from 'obsidian'
-import { objectHash } from 'ohash'
+import { objectHash, sha256 } from 'ohash'
 import { join } from 'path-browserify'
 import type { StatModel } from '~/model/stat.model'
 import { isDigest, type SyncRecordModel } from '~/model/sync-record.model'
@@ -151,10 +151,11 @@ function legacyBaselineStateFiles(vault: Vault, remoteBaseDir: string) {
 		vaultName: vault.getName(),
 		remoteBaseDir: stdRemotePath(remoteBaseDir),
 	})
+	const directoryName = sha256(namespace)
 	const directory = join(
 		getLocalStateDir(vault.configDir),
 		'legacy-baseline',
-		namespace,
+		directoryName,
 	)
 	const claim = new LocalState(
 		vault,
