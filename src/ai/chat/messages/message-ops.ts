@@ -105,12 +105,12 @@ export class MessageOps {
 	) {}
 
 	deleteMessage(messageId: string) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return
 		}
 		const runtime = this.runtimeStates.get(session.id)
-		if (runtime.runState !== 'idle') {
+		if (isSessionExecutionPending(runtime)) {
 			return
 		}
 		const agent = this.messageFactory.getActiveAgent(session)
@@ -142,12 +142,12 @@ export class MessageOps {
 		messageId: string,
 		options?: { restoreFiles?: boolean },
 	): Promise<RecallMessageResult | void> {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return
 		}
 		const runtime = this.runtimeStates.get(session.id)
-		if (runtime.runState !== 'idle') {
+		if (isSessionExecutionPending(runtime)) {
 			return
 		}
 		const agent = this.messageFactory.getActiveAgent(session)
@@ -190,7 +190,7 @@ export class MessageOps {
 	}
 
 	recallMessageHasReversibleOps(messageId: string): boolean {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return false
 		}
@@ -205,7 +205,7 @@ export class MessageOps {
 	}
 
 	async regenerateMessage(messageId: string) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session || !this.validateSelection(session)) {
 			return
 		}
@@ -501,11 +501,5 @@ export class MessageOps {
 		}
 		logger.info(`Recall restore write: ${path} (create)`)
 		await this.app.vault.createBinary(path, data)
-	}
-
-	private getLoadedActiveSession() {
-		return this.state.activeSessionId
-			? this.state.loadedSessions.get(this.state.activeSessionId)
-			: undefined
 	}
 }

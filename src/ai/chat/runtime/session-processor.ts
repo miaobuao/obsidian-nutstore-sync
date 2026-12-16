@@ -210,7 +210,9 @@ export class SessionProcessor {
 		)
 			return
 		const runtime = this.runtimeStates.get(sessionId)
-		if (runtime.processing) return runtime.processing
+		if (runtime.worker) return runtime.worker.work
+		// A synchronous notification during the first claim can re-enter start().
+		if (runtime.scheduler.active) return
 
 		const worker = this.drain(sessionId)
 		let processing: Promise<void>
@@ -218,7 +220,7 @@ export class SessionProcessor {
 			() => this.shutdownWorker(sessionId, runtime, processing),
 			(error) => this.shutdownWorker(sessionId, runtime, processing, { error }),
 		)
-		runtime.processing = processing
+		runtime.worker = { kind: 'turn', work: processing }
 		return processing
 	}
 
@@ -228,13 +230,13 @@ export class SessionProcessor {
 		processing: Promise<void>,
 		failure?: { error: unknown },
 	) {
-		if (runtime.processing !== processing) return
+		if (runtime.worker?.work !== processing) return
 		if (failure) {
 			this.reportTransientError(
 				extractErrorMessage(failure.error, i18n.t('chatbox.requestFailed')),
 			)
 		}
-		runtime.processing = undefined
+		runtime.worker = undefined
 		// Cancelled agent inputs can no longer run; drop them so no queue state
 		// outlives the worker that was waiting on it.
 		discardCancelledAgentInputs(runtime)
@@ -246,7 +248,6 @@ export class SessionProcessor {
 			void this.start(sessionId)
 			return
 		}
-		runtime.runState = 'idle'
 		this.notify()
 	}
 
@@ -311,7 +312,6 @@ export class SessionProcessor {
 		}
 
 		agent.status = 'running'
-		runtime.runState = 'thinking'
 		this.notify()
 		try {
 			if (!isAlive()) {
@@ -417,8 +417,8 @@ export class SessionProcessor {
 						),
 					isTurnAlive: isAlive,
 					onStateChange: (state) => {
-						if (state === 'compacting') runtime.runState = 'compressing'
-						if (state === 'running-turn') runtime.runState = 'thinking'
+						if (state === 'compacting') active.phase = 'compressing'
+						if (state === 'running-turn') active.phase = 'thinking'
 						this.notify()
 					},
 					runTurn: async (continuation, shouldSuspendAtSafePoint) => {
@@ -513,7 +513,6 @@ export class SessionProcessor {
 		} finally {
 			agent.status = 'idle'
 			this.compactionCoordinator.cancel(session.id, agent.id)
-			runtime.runState = 'idle'
 			if (!this.state.deletedSessionIds.has(session.id)) this.notify()
 		}
 	}

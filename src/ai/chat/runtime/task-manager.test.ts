@@ -499,11 +499,11 @@ describe('TaskManager parent notifications and execution lifecycle', () => {
 			model: { providerId: 'provider', modelId: 'model' },
 		})
 		f.state.runtimeBySessionId.set(f.session.id, {
-			runState: 'thinking',
 			draft: { text: '', userContext: [] },
 			scheduler: {
 				...createMasterTurnScheduler(),
 				active: {
+					phase: 'thinking',
 					inputs: [
 						{
 							turnId: 'T1',
@@ -679,11 +679,11 @@ describe('TaskManager parent notifications and execution lifecycle', () => {
 			model: { providerId: 'provider', modelId: 'model' },
 		})
 		f.state.runtimeBySessionId.set(f.session.id, {
-			runState: 'thinking',
 			draft: { text: '', userContext: [] },
 			scheduler: {
 				...createMasterTurnScheduler(),
 				active: {
+					phase: 'thinking',
 					inputs: [
 						{
 							turnId: 'T1',

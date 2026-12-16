@@ -138,7 +138,6 @@ function harness(
 				model: { id: 'model' } as never,
 				depth: 0,
 				runtime: {
-					runState: 'thinking',
 					draft: { text: '', userContext: [] },
 					scheduler: createMasterTurnScheduler(),
 					viewImageAttachments,

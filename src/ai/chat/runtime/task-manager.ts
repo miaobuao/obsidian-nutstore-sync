@@ -48,8 +48,10 @@ import type { DispatchTaskParams, DispatchTaskResult } from '~/ai/tools/task'
 import { createAbortError } from '~/utils/abort'
 
 export class TaskManager implements AgentCommunication {
-	private executing = new Map<string, Promise<void>>()
-	private executionControllers = new Map<string, AbortController>()
+	private readonly executing = new Map<
+		string,
+		{ work: Promise<void>; controller: AbortController }
+	>()
 	private settlements = new Map<string, Promise<void>>()
 	private uncommittedExecutions = new WeakSet<ChatAgentState>()
 	private hasUserInput: (sessionId: string) => boolean = () => false
@@ -132,7 +134,7 @@ export class TaskManager implements AgentCommunication {
 			// No new loop may overlap the old loop's asynchronous settlement.
 			if (settlement) await settlement
 			const previous = this.executing.get(this.originKey(session.id, target.id))
-			if (previous) await previous
+			if (previous) await previous.work
 			if (!this.isCurrentSession(session) || address.origin.signal.aborted)
 				return { messageId: input.id }
 			if (target.status === 'idle') {
@@ -383,12 +385,11 @@ export class TaskManager implements AgentCommunication {
 	): Promise<void> {
 		const key = this.originKey(session.id, agent.id)
 		const existing = this.executing.get(key)
-		if (existing) return existing
+		if (existing) return existing.work
 		const controller = new AbortController()
 		const abort = () => controller.abort(origin.signal.reason)
 		if (origin.signal.aborted) abort()
 		else origin.signal.addEventListener('abort', abort, { once: true })
-		this.executionControllers.set(key, controller)
 		const work = this.executeAgent(session, agent, {
 			...origin,
 			signal: controller.signal,
@@ -421,12 +422,10 @@ export class TaskManager implements AgentCommunication {
 			})
 			.finally(() => {
 				origin.signal.removeEventListener('abort', abort)
-				if (this.executionControllers.get(key) === controller)
-					this.executionControllers.delete(key)
-				if (this.executing.get(key) === work) this.executing.delete(key)
+				if (this.executing.get(key)?.work === work) this.executing.delete(key)
 				this.startQueuedAgentsForSession(session)
 			})
-		this.executing.set(key, work)
+		this.executing.set(key, { work, controller })
 		return work
 	}
 
@@ -1030,9 +1029,9 @@ export class TaskManager implements AgentCommunication {
 					originTurnId
 			)
 				continue
-			this.executionControllers
+			this.executing
 				.get(this.originKey(session.id, agent.id))
-				?.abort(createAbortError('Task cancelled'))
+				?.controller.abort(createAbortError('Task cancelled'))
 			agent.status = 'cancelled'
 			agent.finishedAt = Date.now()
 			const execution = agent.executions?.find(
@@ -1051,7 +1050,7 @@ export class TaskManager implements AgentCommunication {
 	}
 
 	cleanupSessionAgentTracking(session: ChatSession) {
-		for (const [key, controller] of this.executionControllers) {
+		for (const [key, { controller }] of this.executing) {
 			if (key.startsWith(`${session.id}:`))
 				controller.abort(createAbortError('Session execution ended'))
 		}

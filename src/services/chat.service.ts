@@ -10,7 +10,6 @@ import {
 	getModelById,
 	getProviderById,
 	listModels,
-	resolveInitialSelection,
 } from '~/ai/catalog/config'
 import {
 	providerFromEditorDraft,
@@ -36,10 +35,7 @@ import {
 	createEmptyMasterAgent,
 } from '~/ai/chat/messages/ui-message'
 import { Notifier } from '~/ai/chat/notifier'
-import {
-	ChatState,
-	type SessionRuntimeState,
-} from '~/ai/chat/runtime/chat-state'
+import { ChatState } from '~/ai/chat/runtime/chat-state'
 import {
 	ContextCompressionFailedError,
 	resolveContextWindow,
@@ -47,15 +43,14 @@ import {
 	runContextCompression,
 } from '~/ai/chat/runtime/context-compression'
 import {
+	createSessionRuntime,
+	getSessionRunState,
 	isSessionExecutionPending,
 	RuntimeStates,
 } from '~/ai/chat/runtime/runtime-state'
 import { AgentRunner } from '~/ai/chat/runtime/agent-runner'
 import { ContextCompactionCoordinator } from '~/ai/chat/runtime/context-compaction-coordinator'
-import {
-	createMasterTurnScheduler,
-	getQueuedUserSubmissions,
-} from '~/ai/chat/runtime/master-turn-scheduler'
+import { getQueuedUserSubmissions } from '~/ai/chat/runtime/master-turn-scheduler'
 import { Selection } from '~/ai/chat/runtime/selection'
 import { SessionProcessor } from '~/ai/chat/runtime/session-processor'
 import { TaskManager } from '~/ai/chat/runtime/task-manager'
@@ -121,11 +116,6 @@ type ChatboxActionHandlers = Pick<
 	| 'onToggleSessionMcpServer'
 >
 
-type ChatboxViewRuntime = Pick<
-	SessionRuntimeState,
-	'runState' | 'draft' | 'scheduler'
->
-
 type ViewSelectionState = {
 	selectedProviderId?: string
 	selectedModelId?: string
@@ -133,6 +123,7 @@ type ViewSelectionState = {
 
 export default class ChatService extends BaseService {
 	private readonly state = new ChatState()
+	private initialization?: Promise<void> | 'ready'
 	private readonly notifier = new Notifier()
 	private readonly runtimeStates = new RuntimeStates(this.state)
 	private readonly selection: Selection
@@ -337,30 +328,31 @@ export default class ChatService extends BaseService {
 
 	/** Settle cancellation before another activation reads the same session files. */
 	async suspend() {
-		const pending = [...this.state.runtimeBySessionId.values()].map(
-			(runtime) => runtime.processing,
-		)
-		const initialization = this.state.initialization
+		const pending: Promise<void>[] = []
+		for (const { worker } of this.state.runtimeBySessionId.values()) {
+			if (worker) pending.push(worker.work)
+		}
+		if (this.initialization && this.initialization !== 'ready')
+			pending.push(this.initialization)
 		this.onunload()
-		await Promise.allSettled([...pending, initialization])
+		await Promise.allSettled(pending)
 	}
 
 	async initialize() {
 		this.scope.check()
-		if (this.state.initialization) {
-			return this.state.initialization
-		}
+		if (this.initialization === 'ready') return
+		if (this.initialization) return this.initialization
 
-		this.state.initialization = this.initializeInternal()
+		this.initialization = this.initializeInternal()
 			.then(() => {
-				this.state.initialized = true
+				this.initialization = 'ready'
 				this.notify()
 			})
 			.catch((error) => {
-				this.state.initialization = undefined
+				this.initialization = undefined
 				throw error
 			})
-		return this.state.initialization
+		return this.initialization
 	}
 
 	private async initializeInternal() {
@@ -390,8 +382,8 @@ export default class ChatService extends BaseService {
 
 	async handleSettingsChanged() {
 		if (this.scope.signal.aborted) return
-		this.selection.syncPendingSelectionWithSettings()
-		if (!this.state.initialization) {
+		this.selection.resetPendingSelection()
+		if (!this.initialization) {
 			this.notify()
 			return
 		}
@@ -418,17 +410,18 @@ export default class ChatService extends BaseService {
 	}
 
 	getViewProps(): ChatboxProps {
-		const activeSession = this.getLoadedActiveSession()
+		const activeSession = this.state.loadedActiveSession
 		const projected = activeSession
 			? this.viewProjector.projectSession(activeSession)
 			: undefined
-		const activeRuntime = this.getViewRuntime(activeSession)
+		const activeRuntime = activeSession
+			? this.runtimeStates.get(activeSession.id)
+			: createSessionRuntime()
+		const runState = getSessionRunState(activeRuntime)
+		const loading = this.initialization !== 'ready'
 		const selection = this.resolveViewSelection(activeSession)
 		const providers = this.buildProviderOptions()
-		const providerSetup = resolveProviderSetupState(
-			providers,
-			!this.state.initialized,
-		)
+		const providerSetup = resolveProviderSetupState(providers, loading)
 		const selectedProvider = getProviderById(
 			this.plugin.settings.ai.providers,
 			selection.selectedProviderId,
@@ -443,7 +436,7 @@ export default class ChatService extends BaseService {
 		)
 
 		return {
-			loading: !this.state.initialized,
+			loading,
 			title: this.getActiveSessionTitle(),
 			activeContextItems: [],
 			sessionHistory: this.getSessionHistory(),
@@ -470,12 +463,12 @@ export default class ChatService extends BaseService {
 			runState:
 				activeSession &&
 				(activeSession.subagents.master.status === 'waiting' ||
-					(activeRuntime.runState === 'idle' &&
+					(runState === 'idle' &&
 						getSessionSubagents(activeSession).some(
 							(agent) => !isTerminalAgent(agent),
 						)))
 					? 'waiting_for_agents'
-					: activeRuntime.runState,
+					: runState,
 			draft: {
 				text: activeRuntime.draft.text,
 				userContext: activeRuntime.draft.userContext.slice(),
@@ -489,7 +482,7 @@ export default class ChatService extends BaseService {
 			),
 			canCompress:
 				!!activeSession &&
-				activeRuntime.runState === 'idle' &&
+				!isSessionExecutionPending(activeRuntime) &&
 				this.messageFactory.getActiveAgent(activeSession).timeline.length > 0,
 			mcpServers: this.buildMcpServerOptions(activeSession),
 			usage,
@@ -550,38 +543,16 @@ export default class ChatService extends BaseService {
 		return { usage: latestUsage, contextWindow }
 	}
 
-	private getViewRuntime(activeSession?: ChatSession): ChatboxViewRuntime {
-		if (activeSession) {
-			return this.runtimeStates.get(activeSession.id)
-		}
-		return {
-			runState: 'idle',
-			draft: {
-				text: '',
-				userContext: [] as UserContextItem[],
-			},
-			scheduler: createMasterTurnScheduler(),
-		}
-	}
-
 	private resolveViewSelection(
 		activeSession?: ChatSession,
 	): ViewSelectionState {
-		const fallbackSelection = resolveInitialSelection(
-			this.plugin.settings.ai.providers,
-			this.plugin.settings.ai.defaultModel,
-		)
-		const emptyStateSelection = this.selection.getEmptyStateSelection()
-		const providerId = activeSession
-			? activeSession.model?.providerId
-			: emptyStateSelection.providerId || fallbackSelection.providerId
-		const modelId = activeSession
-			? activeSession.model?.modelId
-			: emptyStateSelection.modelId || fallbackSelection.modelId
+		const selection = activeSession
+			? activeSession.model
+			: this.selection.getEmptyStateSelection()
 		const selectedProvider = this.plugin.ai.gateway
 			.listConfiguredProviders()
-			.find((provider) => provider.id === providerId)
-		const selectedModel = getModelById(selectedProvider, modelId)
+			.find((provider) => provider.id === selection?.providerId)
+		const selectedModel = getModelById(selectedProvider, selection?.modelId)
 
 		return {
 			selectedProviderId: selectedProvider?.id,
@@ -739,7 +710,7 @@ export default class ChatService extends BaseService {
 	async toggleSessionMcpServer(serverName: string) {
 		await this.initialize()
 		this.scope.check()
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return
 		}
@@ -762,7 +733,7 @@ export default class ChatService extends BaseService {
 	}
 
 	get workspaceState() {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		return {
 			sessionId: session?.id,
 			appId: session?.appId,
@@ -777,7 +748,7 @@ export default class ChatService extends BaseService {
 
 	async selectWorkspace(appId?: string) {
 		await this.ensureSession()
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) throw new Error('No active chat')
 		if (isSessionExecutionPending(this.runtimeStates.get(session.id)))
 			throw new Error(
@@ -818,7 +789,7 @@ export default class ChatService extends BaseService {
 	async createSession() {
 		await this.initialize()
 		this.scope.check()
-		const activeSession = this.getLoadedActiveSession()
+		const activeSession = this.state.loadedActiveSession
 		if (activeSession && this.isUntitledEmptyActiveSession(activeSession)) {
 			return activeSession
 		}
@@ -841,7 +812,7 @@ export default class ChatService extends BaseService {
 	async createDraftSession(text: string, userContext: UserContextItem[] = []) {
 		await this.initialize()
 		this.scope.check()
-		const activeSession = this.getLoadedActiveSession()
+		const activeSession = this.state.loadedActiveSession
 		if (activeSession) {
 			const draft = this.runtimeStates.get(activeSession.id).draft
 			if (
@@ -1106,7 +1077,7 @@ export default class ChatService extends BaseService {
 		this.scope.check()
 		const normalizedText = text.trim()
 		const session =
-			this.getLoadedActiveSession() || (await this.createSession())
+			this.state.loadedActiveSession || (await this.createSession())
 		if (!session) {
 			return false
 		}
@@ -1139,7 +1110,7 @@ export default class ChatService extends BaseService {
 	async compressContext() {
 		await this.initialize()
 		this.scope.check()
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return
 		}
@@ -1154,13 +1125,8 @@ export default class ChatService extends BaseService {
 
 		const agent = this.messageFactory.getActiveAgent(session)
 		this.compactionCoordinator.cancel(session.id, agent.id)
-		runtime.runState = 'compressing'
-		this.notify()
-
 		const abortController = new AbortController()
-		runtime.manualCompressionAbortController = abortController
-		let task!: Promise<void>
-		task = Promise.resolve().then(async () => {
+		const task = Promise.resolve().then(async () => {
 			try {
 				if (agent.timeline.length > 0) {
 					const provider = this.selection.getProviderOrThrow(session)
@@ -1227,11 +1193,7 @@ export default class ChatService extends BaseService {
 				)
 				await this.store.persistSession(session)
 			} finally {
-				if (runtime.manualCompressionAbortController === abortController) {
-					runtime.manualCompressionAbortController = undefined
-				}
-				if (runtime.processing === task) runtime.processing = undefined
-				runtime.runState = 'idle'
+				if (runtime.worker?.work === task) runtime.worker = undefined
 				this.notify()
 				if (!this.scope.signal.aborted && runtime.scheduler.queued.length > 0) {
 					void this.sessionProcessor.start(session.id)
@@ -1239,12 +1201,17 @@ export default class ChatService extends BaseService {
 			}
 		})
 
-		runtime.processing = task
+		runtime.worker = {
+			kind: 'compression',
+			work: task,
+			controller: abortController,
+		}
+		this.notify()
 		await task
 	}
 
 	stopActiveSessionRun() {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return
 		}
@@ -1276,23 +1243,17 @@ export default class ChatService extends BaseService {
 	) {
 		const runtime = this.runtimeStates.get(session.id)
 		if (await this.sessionProcessor.stopActiveTurn(session.id)) {
-			if (options.waitForWorker) await runtime.processing
+			if (options.waitForWorker) await runtime.worker?.work
 			return
 		}
 		if (this.taskManager.cancelAllNonTerminalAgents(session)) {
 			await this.store.persistSession(session)
 			this.notify()
 		}
-		const controller = runtime.manualCompressionAbortController
-		if (!controller) return
-		controller.abort(createAbortError('Stopped by user'))
-		await runtime.processing
-	}
-
-	private getLoadedActiveSession() {
-		return this.state.activeSessionId
-			? this.state.loadedSessions.get(this.state.activeSessionId)
-			: undefined
+		const worker = runtime.worker
+		if (worker?.kind !== 'compression') return
+		worker.controller.abort(createAbortError('Stopped by user'))
+		await worker.work
 	}
 
 	private isUntitledEmptyActiveSession(session: ChatSession) {
@@ -1302,14 +1263,12 @@ export default class ChatService extends BaseService {
 			session.subagents.master.timeline.length === 0 &&
 			runtime.draft.text.trim().length === 0 &&
 			runtime.draft.userContext.length === 0 &&
-			runtime.scheduler.queued.length === 0 &&
-			!runtime.scheduler.active
+			!isSessionExecutionPending(runtime)
 		)
 	}
 
 	private async createEmptySession(): Promise<ChatSession> {
-		const { providerId, modelId } =
-			this.selection.getInitialSelectionForNewSession()
+		const { providerId, modelId } = this.selection.getEmptyStateSelection()
 		const now = Date.now()
 		return {
 			schemaVersion: 2,

@@ -136,7 +136,7 @@ export class AgentRunner {
 		const projector = new AgentEventProjector({
 			session,
 			agent,
-			runtime: options.runtime,
+			turn: options.runtime?.scheduler.active,
 			store: this.store,
 			messageFactory: this.messageFactory,
 			notify: this.notify,
