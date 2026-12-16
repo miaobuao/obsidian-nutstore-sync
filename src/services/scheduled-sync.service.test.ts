@@ -63,7 +63,7 @@ function fixture(delay: number, ready = true) {
 	const realtime = new RealtimeSyncService(plugin, executor)
 	sync.lifecycle = new ModuleLifecycle(
 		() => {
-			void scheduled.start()
+			scheduled.onload()
 			realtime.onload()
 		},
 		() => {
@@ -89,7 +89,7 @@ describe('synchronization triggers during module transitions', () => {
 			const f = fixture(delay, false)
 			await f.lifecycle.update(true)
 			f.settings.autoSyncIntervalSeconds = 20
-			await f.scheduled.updateInterval()
+			f.scheduled.updateInterval()
 			await vi.advanceTimersByTimeAsync(120_000)
 			expect(f.executeSync).not.toHaveBeenCalled()
 			expect(f.listeners.size).toBe(0)
@@ -98,7 +98,7 @@ describe('synchronization triggers during module transitions', () => {
 			expect(f.listeners.size).toBe(4)
 			const wait = (delay || 20) * 1000
 			await vi.advanceTimersByTimeAsync(wait / 2)
-			await f.scheduled.updateInterval()
+			f.scheduled.updateInterval()
 			await vi.advanceTimersByTimeAsync(wait / 2 - 1)
 			expect(f.executeSync).not.toHaveBeenCalled()
 			await vi.advanceTimersByTimeAsync(1)
@@ -145,6 +145,21 @@ describe('synchronization triggers during module transitions', () => {
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
+	it('does not reset an active timer when only the other delay changes', async () => {
+		const f = fixture(5)
+		await f.lifecycle.update(true)
+		await vi.advanceTimersByTimeAsync(3_000)
+		f.settings.autoSyncIntervalSeconds = 10
+		f.scheduled.updateInterval()
+		await vi.advanceTimersByTimeAsync(2_000)
+		expect(f.executeSync).toHaveBeenCalledOnce()
+		await vi.advanceTimersByTimeAsync(6_000)
+		f.settings.startupSyncDelaySeconds = 12
+		f.scheduled.updateInterval()
+		await vi.advanceTimersByTimeAsync(4_000)
+		expect(f.executeSync).toHaveBeenCalledTimes(2)
+	})
+
 	it('a startup sync completing after disabling cannot recreate its interval', async () => {
 		const f = fixture(1)
 		let finish!: (value: boolean) => void
@@ -172,7 +187,7 @@ describe('synchronization triggers during module transitions', () => {
 		}
 		await f.lifecycle.update(true)
 		await vi.advanceTimersByTimeAsync(15_000)
-		await f.scheduled.updateInterval()
+		f.scheduled.updateInterval()
 		await vi.advanceTimersByTimeAsync(15_000)
 		expect(f.executeSync).toHaveBeenCalledTimes(1)
 		expect(f.listeners.size).toBe(4)
