@@ -1056,6 +1056,89 @@ describe('remote traversal recovery', () => {
 		})
 	})
 
+	it('keeps a directory list failure protected when a parent refresh lists it readable again', async () => {
+		const lockedSub = `${folder}受限子目录 🔒/`
+		const lockedChild = `${lockedSub}内部笔记 📄.md`
+		const trigger = `${folder}触发核验 🌱.md`
+		cache = {
+			pendingVerification: [],
+			lastFullScanAt: Date.now(),
+			rootCursor: 'c1',
+			queue: [],
+			unreadablePaths: [
+				{
+					path: canonical(lockedSub),
+					operation: 'list',
+					status: 'HTTP/1.1 403 Forbidden',
+				},
+			],
+			nodes: {
+				[root]: [fileStatToStatModel(stat(folder))],
+				[folder]: [
+					fileStatToStatModel(stat(lockedSub)),
+					fileStatToStatModel(stat(trigger, false, 'etag-v1')),
+				],
+				[lockedSub]: [],
+			},
+		}
+		let lockedReadable = false
+		vi.mocked(statRemotePath).mockResolvedValueOnce({ status: 'not-found' })
+		delta(
+			[entry(trigger, false, { isDir: false, size: 16, revision: 9 })],
+			'c2',
+		)
+		vi.mocked(getDirectoryContents).mockImplementation(
+			async (_s, _t, path, _c, _r, onUnreadable) => {
+				const normalized = canonical(path)
+				if (normalized === canonical(folder)) {
+					return [stat(lockedSub), stat(trigger, false, 'etag-v2')]
+				}
+				if (normalized === canonical(lockedSub)) {
+					if (!lockedReadable) {
+						onUnreadable?.({
+							path: lockedSub,
+							status: 'HTTP/1.1 403 Forbidden',
+						})
+						return []
+					}
+					return [stat(lockedChild, false, 'etag-inner')]
+				}
+				throw new Error(`Unexpected list: ${path}`)
+			},
+		)
+
+		const firstRun = traversal()
+		const firstItems = await firstRun.traverse()
+		expect(firstItems.find((item) => item.path === lockedChild)).toBeUndefined()
+		expect(firstRun.getUnreadableEntries()).toEqual([
+			{
+				path: canonical(lockedSub),
+				operation: 'list',
+				status: 'HTTP/1.1 403 Forbidden',
+			},
+		])
+		expect(cache?.unreadablePaths).toEqual([
+			{
+				path: canonical(lockedSub),
+				operation: 'list',
+				status: 'HTTP/1.1 403 Forbidden',
+			},
+		])
+
+		lockedReadable = true
+		vi.mocked(statRemotePath).mockResolvedValueOnce({ status: 'not-found' })
+		delta(
+			[entry(trigger, false, { isDir: false, size: 16, revision: 10 })],
+			'c3',
+		)
+		const secondRun = traversal()
+		const secondItems = await secondRun.traverse()
+		expect(secondRun.getUnreadableEntries()).toEqual([])
+		expect(secondItems.find((item) => item.path === lockedChild)).toMatchObject(
+			{ etag: 'etag-inner' },
+		)
+	})
+
 	it('aborts when the sync root itself returns a non-200 propstat inside 207 Multi-Status', async () => {
 		vi.mocked(getDirectoryContents).mockImplementation(
 			async (_s, _t, path, _c, _r, onUnreadable) => {

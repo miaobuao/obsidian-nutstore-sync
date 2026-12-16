@@ -261,12 +261,16 @@ export class ResumableWebDAVTraversal {
 	): void {
 		const key = this.normalizeForComparison(path)
 		if (!this.isWithinRemoteScope(key)) return
+		const prev = this.unreadablePaths.get(key)
+		// A directory whose own listing failed stays protected as a list failure
+		// even if a later parent listing reports the same child unreadable.
+		const effectiveOperation =
+			prev?.operation === 'list' && operation === 'stat' ? 'list' : operation
 		const next: RemoteUnreadableEntry = {
 			path: key,
-			operation,
+			operation: effectiveOperation,
 			...(status ? { status } : {}),
 		}
-		const prev = this.unreadablePaths.get(key)
 		if (
 			!prev ||
 			prev.operation !== next.operation ||
@@ -277,17 +281,25 @@ export class ResumableWebDAVTraversal {
 		}
 	}
 
-	private clearUnreadable(path: string): void {
+	private clearUnreadable(
+		path: string,
+		operation?: RemoteUnreadableEntry['operation'],
+	): void {
 		const key = this.normalizeForComparison(path)
-		if (this.unreadablePaths.delete(key)) {
-			this.markDirty()
-		}
+		const existing = this.unreadablePaths.get(key)
+		if (!existing) return
+		if (operation && existing.operation !== operation) return
+		this.unreadablePaths.delete(key)
+		this.markDirty()
 	}
 
 	private clearDirectUnreadableChildren(parentDir: string): void {
 		const parentKey = this.normalizeDirPath(parentDir)
-		for (const key of [...this.unreadablePaths.keys()]) {
-			if (this.normalizeDirPath(dirname(key)) === parentKey) {
+		for (const [key, entry] of [...this.unreadablePaths.entries()]) {
+			if (
+				entry.operation === 'stat' &&
+				this.normalizeDirPath(dirname(key)) === parentKey
+			) {
 				this.unreadablePaths.delete(key)
 				this.markDirty()
 			}
@@ -321,10 +333,15 @@ export class ResumableWebDAVTraversal {
 				const currentPath = this.queue[0]
 				this.emitProgress('scanning', currentPath)
 				const normalizedPath = this.normalizeDirPath(currentPath)
+				const currentCmp = this.normalizeForComparison(currentPath)
 				const resultItems: StatModel[] = []
 
 				try {
-					const cachedItems = this.nodes[normalizedPath]
+					const markedUnreadable = this.unreadablePaths.get(currentCmp)
+					const cachedItems =
+						markedUnreadable?.operation === 'list'
+							? undefined
+							: this.nodes[normalizedPath]
 
 					if (cachedItems) {
 						resultItems.push(...cachedItems)
@@ -339,7 +356,6 @@ export class ResumableWebDAVTraversal {
 							(item) => unreadableItems.push(item),
 						)
 
-						const currentCmp = this.normalizeForComparison(currentPath)
 						const selfUnreadable = unreadableItems.find(
 							(item) => this.normalizeForComparison(item.path) === currentCmp,
 						)
@@ -366,7 +382,7 @@ export class ResumableWebDAVTraversal {
 
 						for (const item of contents) {
 							const stat = fileStatToStatModel(item)
-							this.clearUnreadable(stat.path)
+							this.clearUnreadable(stat.path, 'stat')
 							resultItems.push(stat)
 						}
 						this.discoveredCount += resultItems.length
@@ -450,8 +466,11 @@ export class ResumableWebDAVTraversal {
 
 	private enqueueDirectory(path: string): void {
 		const key = this.normalizeDirPath(path)
+		const unreadable = this.unreadablePaths.get(
+			this.normalizeForComparison(path),
+		)
 		if (
-			!this.nodes[key] &&
+			(!this.nodes[key] || unreadable?.operation === 'list') &&
 			!this.queue.some((item) => this.normalizeDirPath(item) === key)
 		) {
 			this.queue.push(path)
@@ -604,7 +623,7 @@ export class ResumableWebDAVTraversal {
 					}
 				}
 				for (const item of contents) {
-					this.clearUnreadable(item.path)
+					this.clearUnreadable(item.path, 'stat')
 				}
 				await this.saveState()
 				break
@@ -969,7 +988,7 @@ export class ResumableWebDAVTraversal {
 		for (const item of writes) {
 			const resolved = resolvedFiles.get(item.key)
 			if (item.entry.isDir || resolved?.kind === 'dir-flip') {
-				this.clearUnreadable(item.key)
+				this.clearUnreadable(item.key, 'stat')
 				if (!item.isSelf) {
 					const parentKey = this.normalizeDirPath(dirname(item.key))
 					const dirStat: StatModel =
