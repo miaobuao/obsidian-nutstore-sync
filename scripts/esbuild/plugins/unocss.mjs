@@ -21,54 +21,88 @@ async function createUnoGenerator() {
 
 /**
  * Splits a `:uno:` class body into tokens while preserving `${...}` template
- * expressions intact so arbitrary JS expressions inside template literals are
- * never split or rewritten.
+ * expressions and class-name text directly concatenated with them.
  */
 function splitClassBody(body, isTemplate) {
-	const parts = []
+	const tokens = []
+	let word = ''
+	let parenDepth = 0
 	let index = 0
-	let staticStart = 0
 
-	const pushStatic = (end) => {
-		const raw = body.slice(staticStart, end).trim()
-		if (!raw) return
-		for (const token of expandVariantGroup(raw).split(/\s+/)) {
-			if (token) parts.push({ kind: 'token', value: token })
-		}
+	const flushWord = () => {
+		if (!word) return
+		tokens.push({ kind: 'word', value: word })
+		word = ''
 	}
 
 	while (index < body.length) {
-		if (isTemplate && body[index] === '$' && body[index + 1] === '{') {
-			pushStatic(index)
+		const ch = body[index]
+		if (isTemplate && ch === '$' && body[index + 1] === '{') {
+			flushWord()
 			let depth = 1
 			let cursor = index + 2
 			let quote = null
 			while (cursor < body.length && depth > 0) {
-				const ch = body[cursor]
+				const exprChar = body[cursor]
 				if (quote) {
-					if (ch === '\\') {
+					if (exprChar === '\\') {
 						cursor += 2
 						continue
 					}
-					if (ch === quote) quote = null
-				} else if (ch === "'" || ch === '"' || ch === '`') {
-					quote = ch
-				} else if (ch === '{') {
+					if (exprChar === quote) quote = null
+				} else if (exprChar === "'" || exprChar === '"' || exprChar === '`') {
+					quote = exprChar
+				} else if (exprChar === '{') {
 					depth++
-				} else if (ch === '}') {
+				} else if (exprChar === '}') {
 					depth--
 				}
 				cursor++
 			}
-			parts.push({ kind: 'expr', value: body.slice(index, cursor) })
+			tokens.push({ kind: 'expr', value: body.slice(index, cursor) })
 			index = cursor
-			staticStart = cursor
 			continue
 		}
+		if (/\s/.test(ch)) {
+			if (parenDepth > 0) {
+				word += ch
+			} else {
+				flushWord()
+				if (tokens[tokens.length - 1]?.kind !== 'space') {
+					tokens.push({ kind: 'space', value: ' ' })
+				}
+			}
+			index++
+			continue
+		}
+		if (ch === '(') parenDepth++
+		else if (ch === ')' && parenDepth > 0) parenDepth--
+		word += ch
 		index++
 	}
+	flushWord()
 
-	pushStatic(body.length)
+	const parts = []
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]
+		if (token.kind !== 'word') {
+			parts.push(token)
+			continue
+		}
+		const adjacentToExpression =
+			tokens[i - 1]?.kind === 'expr' || tokens[i + 1]?.kind === 'expr'
+		if (adjacentToExpression) {
+			parts.push({ kind: 'raw', value: token.value })
+			continue
+		}
+		const expanded = expandVariantGroup(token.value)
+			.split(/\s+/)
+			.filter(Boolean)
+		expanded.forEach((value, expandedIndex) => {
+			if (expandedIndex > 0) parts.push({ kind: 'space', value: ' ' })
+			parts.push({ kind: 'token', value })
+		})
+	}
 	return parts
 }
 
@@ -115,21 +149,30 @@ export async function transformAtomicUnoClasses(source, uno) {
 
 	const replacements = parsedMatches.map((match) => {
 		const seen = new Set()
-		const output = []
+		let content = ''
+		let pendingSpace = false
 		for (const part of match.parts) {
-			const next =
-				part.kind === 'token'
-					? (tokenToClass.get(part.value) ?? part.value)
-					: part.value
-			if (part.kind === 'expr' || !seen.has(next)) {
-				seen.add(next)
-				output.push(next)
+			if (part.kind === 'space') {
+				if (content) pendingSpace = true
+				continue
 			}
+			if (part.kind === 'token') {
+				const next = tokenToClass.get(part.value) ?? part.value
+				if (seen.has(next)) continue
+				seen.add(next)
+				if (pendingSpace && content) content += ' '
+				content += next
+				pendingSpace = false
+				continue
+			}
+			if (pendingSpace && content) content += ' '
+			content += part.value
+			pendingSpace = false
 		}
 		return {
 			start: match.start,
 			end: match.end,
-			content: output.join(' '),
+			content,
 		}
 	})
 

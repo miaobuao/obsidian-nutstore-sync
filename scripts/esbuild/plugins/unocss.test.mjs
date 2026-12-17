@@ -38,6 +38,36 @@ describe('finalizeUnoCss atomic compilation', () => {
 		)
 	})
 
+	it('keeps class-name text glued to template expressions intact', async () => {
+		const js = [
+			`const PREFIX = 'sample-card'`,
+			'const a = `:uno: ${PREFIX}__body flex py-2`',
+			'const b = `:uno: panel-card status-${state()} grid gap-1`',
+			'const c = `:uno: media-card media-card--${side}${selected ? " is-selected" : ""} p-2`',
+			`const label = '示例 笔记 🌿'`,
+		].join('\n')
+
+		const result = await finalizeUnoCss({
+			js,
+			css: '@unocss;',
+			prod: true,
+			cssPath: 'styles.css',
+		})
+
+		expect(result.js).not.toContain(':uno:')
+		expect(result.js).toContain('${PREFIX}__body')
+		expect(result.js).not.toContain('${PREFIX} __body')
+		expect(result.js).toContain('status-${state()}')
+		expect(result.js).not.toContain('status- ${state()}')
+		expect(result.js).toContain(
+			'media-card--${side}${selected ? " is-selected" : ""}',
+		)
+		expect(result.js).toContain('示例 笔记 🌿')
+		expect(result.js).toMatch(/ns-u[a-z0-9]+/)
+		expect(result.css).not.toMatch(/\.(flex|py-2|grid|gap-1|p-2)[{,:]/)
+		expect(result.css).toContain('display:flex')
+	})
+
 	it('deduplicates repeated icons and factors shared icon mask rules', async () => {
 		const js = [
 			`const one = ':uno: i-lucide-check size-4'`,
