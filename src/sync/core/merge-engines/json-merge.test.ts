@@ -18,7 +18,7 @@ const decoder = new TextDecoder()
 const records = (vault: MemoryVault) =>
 	new SyncRecord(
 		new SyncLocalState(
-			vault.vault,
+			vault.app,
 			'账号🌱',
 			'https://example.test/dav',
 			REMOTE_BASE_DIR,

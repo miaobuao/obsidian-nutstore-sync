@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushUntil } from '@test/harness/async-scheduler'
+import {
+	asSecretStorage,
+	MemorySecretStorage,
+} from '@test/harness/memory-secret-storage'
 import type { App } from 'obsidian'
 import type { ChatSession } from '~/ai/chat/domain'
 import { ModuleScope } from '~/modules/lifecycle'
@@ -243,6 +247,7 @@ function fixture() {
 			getAllLoadedFiles: () => [],
 		},
 		fileManager: {},
+		secretStorage: asSecretStorage(new MemorySecretStorage()),
 		workspace: { containerEl: document.body },
 	} as unknown as App
 	const scope = new ModuleScope()
@@ -902,12 +907,11 @@ describe('App workspaces over real App files', () => {
 
 		await store.add('write')
 		expect(await store.has('write')).toBe(true)
-		expect(
-			JSON.parse(disk.get(appPermissionsStatePath('.obsidian', created.id))!),
-		).toMatchObject({
-			schemaVersion: 1,
-			autoApprovedOperations: ['write'],
-		})
+		const permissionsRaw = disk.get(
+			appPermissionsStatePath('.obsidian', created.id),
+		)!
+		expect(permissionsRaw).toContain('"format":"nutstore-sync-aead"')
+		expect(permissionsRaw).not.toContain('autoApprovedOperations')
 
 		// A fresh host (simulating reopening the App or restarting Obsidian) sees the grant.
 		createPermissionGuardMock.mockClear()

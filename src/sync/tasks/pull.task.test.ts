@@ -17,7 +17,7 @@ function fixture(repetitions = 1) {
 	const bytes = new TextEncoder().encode('图形数据 🧩\n'.repeat(repetitions))
 	remote.seedFile(remotePath, bytes)
 	const storage = new SyncLocalState(
-		vault.vault,
+		vault.app,
 		'示例账号 🌱',
 		'https://example.test/dav',
 		remoteBaseDir,

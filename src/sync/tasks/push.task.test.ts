@@ -16,7 +16,7 @@ async function fixture(content: string) {
 	remote.seedDir(remoteBaseDir)
 	vault.seedFile(localPath, content)
 	const storage = new SyncLocalState(
-		vault.vault,
+		vault.app,
 		'示例账号 🌱',
 		'https://example.test/dav',
 		remoteBaseDir,

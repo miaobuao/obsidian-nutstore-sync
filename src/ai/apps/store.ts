@@ -6,8 +6,8 @@ import {
 	PERMISSION_OPERATION_SIGNATURES,
 	type PermissionOperationSignature,
 } from '~/ai/tools/file-operation'
+import { createEncryptedLocalState } from '~/storage/local-crypto'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
-import logger from '~/utils/logger'
 import {
 	onLocalPathChanged,
 	readLocalText,
@@ -81,7 +81,7 @@ export class AppStore {
 	private unsubscribeLocalPaths?: () => void
 
 	constructor(
-		private readonly app: Pick<App, 'vault' | 'fileManager'>,
+		private readonly app: Pick<App, 'vault' | 'fileManager' | 'secretStorage'>,
 		private readonly lifecycle: AppLifecycleQueue,
 	) {}
 
@@ -239,6 +239,15 @@ export class AppStore {
 		return appPermissionsStatePath(this.app.vault.configDir, id)
 	}
 
+	private permissionsState(id: string) {
+		return createEncryptedLocalState(
+			this.app,
+			this.permissionsPath(id),
+			(value): value is AppPermissions =>
+				appPermissionsSchema.safeParse(value).success,
+		)
+	}
+
 	private emptyPermissions(): AppPermissions {
 		return { schemaVersion: 1, autoApprovedOperations: [], updatedAt: 0 }
 	}
@@ -249,34 +258,18 @@ export class AppStore {
 
 	private async readPermissionsNow(id: string): Promise<AppPermissions> {
 		if (!(await this.exists(id))) throw new Error(`App no longer exists: ${id}`)
-		const adapter = this.app.vault.adapter
-		const path = this.permissionsPath(id)
-		const local = await adapter.exists(path)
-		const source = local ? path : this.file(id, APP_PERMISSIONS_FILE)
-		if (!local && !(await adapter.exists(source)))
-			return this.emptyPermissions()
-
-		// A read or write failure must leave the source intact for the next attempt.
-		const content = await readLocalText(this.app.vault, source)
-		let parsed: AppPermissions
-		try {
-			parsed = appPermissionsSchema.parse(JSON.parse(content))
-		} catch (error) {
-			if (local)
-				throw new Error(`Invalid App permissions: ${path}`, { cause: error })
-			logger.warn(`Ignoring invalid legacy App permissions: ${source}`, error)
-			await removeLocalPath(this.app, source).catch(() => {})
+		const state = this.permissionsState(id)
+		const snapshot = await state.read()
+		if (snapshot.damaged) {
+			throw new Error(`Invalid App permissions: ${state.path}`)
+		}
+		if (!snapshot.value) {
 			return this.emptyPermissions()
 		}
-		const permissions = {
-			...parsed,
-			autoApprovedOperations: uniq(parsed.autoApprovedOperations),
+		return {
+			...snapshot.value,
+			autoApprovedOperations: uniq(snapshot.value.autoApprovedOperations),
 		}
-		if (!local) {
-			await writeJson(this.app.vault, path, permissions)
-			await removeLocalPath(this.app, source)
-		}
-		return permissions
 	}
 
 	async grantPermission(
@@ -291,7 +284,7 @@ export class AppStore {
 				autoApprovedOperations: [...current.autoApprovedOperations, operation],
 				updatedAt: Date.now(),
 			}
-			await writeJson(this.app.vault, this.permissionsPath(id), next)
+			await this.permissionsState(id).write(next)
 			return next
 		})
 	}
@@ -310,7 +303,7 @@ export class AppStore {
 				),
 				updatedAt: Date.now(),
 			}
-			await writeJson(this.app.vault, this.permissionsPath(id), next)
+			await this.permissionsState(id).write(next)
 			return next
 		})
 	}
@@ -324,14 +317,9 @@ export class AppStore {
 				autoApprovedOperations: [],
 				updatedAt: Date.now(),
 			}
-			const adapter = this.app.vault.adapter
-			const legacyPath = this.file(id, APP_PERMISSIONS_FILE)
-			if (await adapter.exists(legacyPath)) {
-				await removeLocalPath(this.app, legacyPath)
-			}
-			const path = this.permissionsPath(id)
-			if (await adapter.exists(path)) {
-				await writeJson(this.app.vault, path, next)
+			const state = this.permissionsState(id)
+			if (await this.app.vault.adapter.exists(state.path)) {
+				await state.write(next)
 			}
 			return next
 		})

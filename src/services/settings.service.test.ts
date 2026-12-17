@@ -12,7 +12,12 @@ import SettingsService from './settings.service'
 import { parseSettingsWhitelistJson } from '~/ai/tools/settings-whitelist'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import { MemoryVault } from '@test/harness/memory-vault'
+import {
+	LEGACY_SSO_CREDENTIALS,
+	LEGACY_SSO_RESPONSE,
+} from '@test/harness/legacy-sso-fixture'
 import { obsidianRuntime } from '@test/obsidian-runtime'
+import { createEncryptedLocalState } from '~/storage/local-crypto'
 import { getLocalStateDir } from '~/storage/local-state'
 
 vi.mock('~/i18n', () => ({ default: { t: (key: string) => key } }))
@@ -20,10 +25,26 @@ vi.mock('~/i18n', () => ({ default: { t: (key: string) => key } }))
 const settingsPath = (configDir = '.obsidian') =>
 	`${getLocalStateDir(configDir)}/settings.json`
 
-function fixture(data: unknown, local?: unknown) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function localState(vault: MemoryVault) {
+	return createEncryptedLocalState(
+		vault.app,
+		settingsPath(vault.vault.configDir),
+		isRecord,
+	)
+}
+
+async function storedLocal(vault: MemoryVault) {
+	return (await localState(vault).read()).value
+}
+
+async function fixture(data: unknown, local?: Record<string, unknown>) {
 	const vault = new MemoryVault({ configDir: '.配置 ⚙️' })
 	if (local !== undefined) {
-		vault.seedFile(settingsPath(vault.vault.configDir), JSON.stringify(local))
+		await localState(vault).write(local)
 	}
 	const saveData = vi.fn(async (_data: unknown) => {})
 	const plugin = {
@@ -63,7 +84,7 @@ const neutralProviderInputs = {
 }
 
 it('keeps synchronized settings in data.json and loads the legacy diff3 strategy as safe merge', async () => {
-	const { plugin, service, vault, localSettingsPath } = fixture({
+	const { plugin, service, vault, localSettingsPath } = await fixture({
 		conflictStrategy: 'diff3',
 		remoteDir: '样式/示例🌿',
 		account: '示例账号 🌱',
@@ -88,7 +109,7 @@ describe('device-local Chatbox location', () => {
 	it.each([undefined, 'sidebar', 'Neutral / 中性 🌱', null])(
 		'defaults missing or invalid location %j to the sidebar',
 		async (chatboxLocation) => {
-			const { plugin, service } = fixture({}, { ai: { chatboxLocation } })
+			const { plugin, service } = await fixture({}, { ai: { chatboxLocation } })
 			await service.onload()
 			expect(plugin.localSettings.ai.chatboxLocation).toBe(
 				ChatboxLocation.Sidebar,
@@ -97,15 +118,16 @@ describe('device-local Chatbox location', () => {
 	)
 
 	it('persists the editor choice locally and preserves other AI preferences', async () => {
-		const { plugin, service, vault, saveData, localSettingsPath } = fixture(
-			{},
-			{
-				ai: {
-					presetModelsUpdatedAt: '2026-01-01',
-					sessionAppOpenMode: SessionAppOpenMode.Manual,
+		const { plugin, service, vault, saveData, localSettingsPath } =
+			await fixture(
+				{},
+				{
+					ai: {
+						presetModelsUpdatedAt: '2026-01-01',
+						sessionAppOpenMode: SessionAppOpenMode.Manual,
+					},
 				},
-			},
-		)
+			)
 		await service.onload()
 		plugin.localSettings.ai.chatboxLocation = ChatboxLocation.Editor
 		await service.saveLocalSettings()
@@ -117,9 +139,12 @@ describe('device-local Chatbox location', () => {
 			SessionAppOpenMode.Manual,
 		)
 		expect(plugin.localSettings.ai).not.toHaveProperty('presetModelsUpdatedAt')
-		expect(vault.readTextDirect(localSettingsPath)).toContain(
-			'"chatboxLocation":"editor"',
-		)
+		const raw = vault.readTextDirect(localSettingsPath) ?? ''
+		expect(raw).toContain('"format":"nutstore-sync-aead"')
+		expect(raw).not.toContain('"chatboxLocation":"editor"')
+		expect(await storedLocal(vault)).toMatchObject({
+			ai: { chatboxLocation: ChatboxLocation.Editor },
+		})
 		expect(saveData).not.toHaveBeenCalled()
 	})
 })
@@ -128,7 +153,10 @@ describe('device-local session App opening mode', () => {
 	it.each([undefined, 'automatic', 'Neutral / 中性 🌱', null])(
 		'defaults missing or invalid mode %j to automatic',
 		async (sessionAppOpenMode) => {
-			const { plugin, service } = fixture({}, { ai: { sessionAppOpenMode } })
+			const { plugin, service } = await fixture(
+				{},
+				{ ai: { sessionAppOpenMode } },
+			)
 			await service.onload()
 			expect(plugin.localSettings.ai.sessionAppOpenMode).toBe(
 				SessionAppOpenMode.Automatic,
@@ -137,7 +165,7 @@ describe('device-local session App opening mode', () => {
 	)
 
 	it('persists manual opening independently of the Chatbox location', async () => {
-		const { plugin, service, saveData } = fixture(
+		const { plugin, service, saveData } = await fixture(
 			{},
 			{
 				ai: { chatboxLocation: ChatboxLocation.Editor },
@@ -157,7 +185,7 @@ describe('device-local session App opening mode', () => {
 
 describe('device-local module states', () => {
 	it('migrates the old device file before applying settings', async () => {
-		const { plugin, service, vault, localSettingsPath } = fixture({
+		const { plugin, service, vault, localSettingsPath } = await fixture({
 			remoteDir: '同步目录 🌱',
 			configDirSyncMode: null,
 			syncModule: ModuleState.Enabled,
@@ -179,9 +207,10 @@ describe('device-local module states', () => {
 			...legacy,
 			modules: { sync: ModuleState.Disabled, ai: ModuleState.Disabled },
 		})
-		expect(JSON.parse(await vault.adapter.read(localSettingsPath))).toEqual(
-			plugin.localSettings,
-		)
+		const encrypted = await vault.adapter.read(localSettingsPath)
+		expect(encrypted).toContain('"format":"nutstore-sync-aead"')
+		expect(encrypted).not.toContain('"syncPolicy"')
+		expect(await storedLocal(vault)).toEqual(plugin.localSettings)
 		await service.setModuleState('sync', ModuleState.Enabled)
 		expect((await readLocal(plugin)).modules.sync).toBe(ModuleState.Enabled)
 		expect(JSON.parse(await vault.adapter.read(legacyPath))).toEqual(legacy)
@@ -190,23 +219,28 @@ describe('device-local module states', () => {
 	it.each([{}, { futureSetting: '示例偏好 🌱' }])(
 		'uses defaults without warning for device settings %j',
 		async (local) => {
-			const { plugin, service, vault, localSettingsPath } = fixture({}, local)
+			const { plugin, service, vault, localSettingsPath } = await fixture(
+				{},
+				local,
+			)
 			await service.onload()
 			await service.setModuleState('sync', ModuleState.Disabled)
+			await localState(vault).write(local as Record<string, unknown>)
+			const encrypted = vault.readTextDirect(localSettingsPath)
 			const noticeCount = obsidianRuntime.notices.length
-			await vault.adapter.write(localSettingsPath, JSON.stringify(local))
 
 			expect((await readLocal(plugin)).modules.sync).toBe(ModuleState.Enabled)
 			expect(obsidianRuntime.notices.slice(noticeCount)).toEqual([])
-			expect(vault.readTextDirect(localSettingsPath)).toBe(
-				JSON.stringify(local),
-			)
+			expect(vault.readTextDirect(localSettingsPath)).toBe(encrypted)
 		},
 	)
 
 	it('saves the loaded device settings through the recovery notice', async () => {
 		const syncPolicy = SyncPolicy.ReceiveOnly
-		const { service, vault, localSettingsPath } = fixture({}, { syncPolicy })
+		const { service, vault, localSettingsPath } = await fixture(
+			{},
+			{ syncPolicy },
+		)
 		const button = Object.assign(new EventTarget(), { disabled: false })
 		vi.stubGlobal('createFragment', (build: (fragment: unknown) => void) => {
 			const fragment = { createDiv: vi.fn(), createEl: () => button }
@@ -237,9 +271,7 @@ describe('device-local module states', () => {
 					'settings.deviceSettingsSaved',
 				)
 			})
-			expect(
-				JSON.parse(await vault.adapter.read(localSettingsPath)),
-			).toMatchObject({
+			expect(await storedLocal(vault)).toMatchObject({
 				syncPolicy,
 			})
 		} finally {
@@ -248,7 +280,7 @@ describe('device-local module states', () => {
 	})
 
 	it('keeps the loaded choice if the file is unreadable and uses defaults if it is absent', async () => {
-		const { plugin, service, vault, localSettingsPath } = fixture(
+		const { plugin, service, vault, localSettingsPath } = await fixture(
 			{},
 			{ modules: { sync: ModuleState.Enabled } },
 		)
@@ -263,7 +295,7 @@ describe('device-local module states', () => {
 	})
 
 	it('uses in-memory defaults for a configured install without a device settings file', async () => {
-		const { plugin, service, vault, localSettingsPath } = fixture({})
+		const { plugin, service, vault, localSettingsPath } = await fixture({})
 		plugin.isAccountConfigured = () => true
 		await service.onload()
 		expect(plugin.localSettings.modules.sync).toBe(ModuleState.Enabled)
@@ -273,7 +305,7 @@ describe('device-local module states', () => {
 
 	it('defaults to enabled for fresh or corrupt local data', async () => {
 		for (const local of [undefined, { modules: { sync: '中性 🌱' } }]) {
-			const { plugin, service } = fixture({}, local)
+			const { plugin, service } = await fixture({}, local)
 			await service.onload()
 			expect(plugin.localSettings.modules).toEqual({
 				sync: ModuleState.Enabled,
@@ -283,7 +315,7 @@ describe('device-local module states', () => {
 	})
 
 	it('persists toggles locally without writing synced data', async () => {
-		const { plugin, saveData, service } = fixture({})
+		const { plugin, saveData, service } = await fixture({})
 		await service.onload()
 		await service.setModuleState('ai', ModuleState.Disabled)
 		expect((await readLocal(plugin)).modules.ai).toBe(ModuleState.Disabled)
@@ -294,7 +326,8 @@ describe('device-local module states', () => {
 
 describe('synchronized settings persistence', () => {
 	it('writes every synchronized field to data.json and none to device settings', async () => {
-		const { plugin, service, saveData, vault, localSettingsPath } = fixture({})
+		const { plugin, service, saveData, vault, localSettingsPath } =
+			await fixture({})
 		await service.onload()
 		plugin.settings.account = '示例账号 🌱'
 		plugin.settings.credential = '示例口令 🔑'
@@ -307,70 +340,120 @@ describe('synchronized settings persistence', () => {
 		expect(vault.nodes.has(localSettingsPath)).toBe(false)
 	})
 
-	it('migrates SSO credentials out of data.json into device-local settings', async () => {
-		const credentials = {
-			username: '中性账号 🌱',
-			userid: 'neutral-user',
-			access_token: 'neutral-token-🌿',
-		}
-		const { plugin, service, saveData, vault, localSettingsPath } = fixture({
-			ssoCredentials: credentials,
-		})
+	it('migrates the 1.6.2 SSO response out of data.json into encrypted local settings', async () => {
+		const { plugin, service, saveData, vault, localSettingsPath } =
+			await fixture({
+				loginMode: 'sso',
+				oauthResponseText: LEGACY_SSO_RESPONSE,
+			})
 		await service.onload()
 
-		expect(plugin.settings).not.toHaveProperty('ssoCredentials')
-		expect(plugin.localSettings.ssoCredentials).toEqual(credentials)
-		expect(
-			JSON.parse(vault.readTextDirect(localSettingsPath) ?? '').ssoCredentials,
-		).toEqual(credentials)
+		expect(plugin.settings).not.toHaveProperty('oauthResponseText')
+		expect(plugin.localSettings.ssoCredentials).toEqual(LEGACY_SSO_CREDENTIALS)
+		const raw = vault.readTextDirect(localSettingsPath) ?? ''
+		expect(raw).toContain('"format":"nutstore-sync-aead"')
+		expect(raw).not.toContain(LEGACY_SSO_CREDENTIALS.username)
+		expect(raw).not.toContain(LEGACY_SSO_CREDENTIALS.access_token)
+		expect(await storedLocal(vault)).toMatchObject({
+			ssoCredentials: LEGACY_SSO_CREDENTIALS,
+		})
 		expect(saveData).toHaveBeenCalled()
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('oauthResponseText')
 		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('ssoCredentials')
-
-		plugin.localSettings.ssoCredentials = {
-			...credentials,
-			access_token: 'updated-token-🌿',
-		}
-		await service.saveLocalSettings()
-		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('ssoCredentials')
-		expect(
-			JSON.parse(vault.readTextDirect(localSettingsPath) ?? '').ssoCredentials
-				.access_token,
-		).toBe('updated-token-🌿')
 	})
 
-	it('keeps the legacy login retryable through a failed local write and respects a later device login', async () => {
-		const legacy = {
-			username: '示例账号 🌱',
-			userid: 'sample',
-			access_token: 'sample',
-		}
-		const current = { ...legacy, username: '设备账号 📘', userid: 'device' }
-		const { plugin, service, vault, localSettingsPath, saveData } = fixture({
-			ssoCredentials: legacy,
-			downloadChunkSize: '2 MiB',
-		})
+	it('keeps the 1.6.2 login retryable when encrypted local state cannot be written', async () => {
+		const { plugin, service, vault, localSettingsPath, saveData } =
+			await fixture({
+				oauthResponseText: LEGACY_SSO_RESPONSE,
+			})
 		vault.faults.onWrite = () => new Error('写入中断 🧩')
-		await expect(service.onload()).rejects.toThrow('写入中断 🧩')
-		expect(saveData).not.toHaveBeenCalled()
-		expect(plugin.localSettings.ssoCredentials).toBeUndefined()
-		vault.faults.onWrite = undefined
-		vault.seedFile(localSettingsPath, '受损的设备设置 🌿')
 		await service.onload()
 		expect(saveData).not.toHaveBeenCalled()
-		expect(vault.readTextDirect(localSettingsPath)).toBe('受损的设备设置 🌿')
+		expect(plugin.localSettings.ssoCredentials).toBeUndefined()
+		expect(vault.nodes.has(localSettingsPath)).toBe(false)
 
+		vault.faults.onWrite = undefined
+		await service.onload()
+		expect(plugin.localSettings.ssoCredentials).toEqual(LEGACY_SSO_CREDENTIALS)
+		expect(saveData).toHaveBeenCalledOnce()
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('oauthResponseText')
+	})
+
+	it('retains the 1.6.2 response across ordinary saves until migration succeeds', async () => {
+		const { plugin, service, vault, localSettingsPath, saveData } =
+			await fixture({
+				oauthResponseText: LEGACY_SSO_RESPONSE,
+			})
+		vault.faults.onWrite = () => new Error('写入中断 🧩')
+		await service.onload()
+
+		vault.faults.onWrite = undefined
+		await service.saveSettings()
+		expect(saveData.mock.lastCall?.[0]).toMatchObject({
+			oauthResponseText: LEGACY_SSO_RESPONSE,
+		})
+		expect(vault.nodes.has(localSettingsPath)).toBe(false)
+
+		await service.onload()
+		expect(plugin.localSettings.ssoCredentials).toEqual(LEGACY_SSO_CREDENTIALS)
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('oauthResponseText')
+	})
+
+	it('keeps the 1.6.2 login retryable when legacy device settings cannot be read', async () => {
+		const { plugin, service, vault, localSettingsPath, saveData } =
+			await fixture({
+				oauthResponseText: LEGACY_SSO_RESPONSE,
+			})
+		const legacyPath = `${plugin.manifest.dir}/data.local.json`
 		vault.seedFile(
-			localSettingsPath,
-			JSON.stringify({ ssoCredentials: current }),
+			legacyPath,
+			JSON.stringify({ syncPolicy: SyncPolicy.ReceiveOnly }),
+		)
+		vault.faults.onRead = (path) =>
+			path === legacyPath ? new Error('读取中断 🧩') : undefined
+
+		await service.onload()
+		expect(saveData).not.toHaveBeenCalled()
+		expect(plugin.localSettings.ssoCredentials).toBeUndefined()
+		expect(vault.nodes.has(localSettingsPath)).toBe(false)
+
+		vault.faults.onRead = undefined
+		await service.onload()
+		expect(plugin.localSettings.syncPolicy).toBe(SyncPolicy.ReceiveOnly)
+		expect(plugin.localSettings.ssoCredentials).toEqual(LEGACY_SSO_CREDENTIALS)
+		expect(saveData).toHaveBeenCalledOnce()
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('oauthResponseText')
+	})
+
+	it('keeps a device login when retiring the 1.6.2 synced response', async () => {
+		const current = {
+			...LEGACY_SSO_CREDENTIALS,
+			username: '设备账号 📘',
+			access_token: 'current-device-token',
+		}
+		const { plugin, service, saveData } = await fixture(
+			{ oauthResponseText: LEGACY_SSO_RESPONSE },
+			{ ssoCredentials: current },
 		)
 		await service.onload()
 		expect(plugin.localSettings.ssoCredentials).toEqual(current)
 		expect(saveData).toHaveBeenCalledOnce()
-		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('ssoCredentials')
+		expect(saveData.mock.lastCall?.[0]).not.toHaveProperty('oauthResponseText')
+	})
+
+	it('keeps the legacy login while encrypted local state is damaged', async () => {
+		const { plugin, service, vault, localSettingsPath, saveData } =
+			await fixture({ oauthResponseText: LEGACY_SSO_RESPONSE })
+		vault.seedFile(localSettingsPath, '受损的设备设置 🌿')
+		await service.onload()
+		expect(plugin.localSettings.ssoCredentials).toBeUndefined()
+		expect(saveData).not.toHaveBeenCalled()
+		expect(vault.readTextDirect(localSettingsPath)).toBe('受损的设备设置 🌿')
 	})
 
 	it('persists a whitelist edit to data.json', async () => {
-		const { plugin, service, saveData } = fixture({})
+		const { plugin, service, saveData } = await fixture({})
 		await service.onload()
 		await service.applySettingsPatch({
 			realtimeSync: true,
@@ -390,7 +473,7 @@ describe('synchronized settings persistence', () => {
 
 	it('keeps damaged provider data until the provider configuration is repaired', async () => {
 		const damagedProviders = { 'neutral-a': '损坏的配置 🌱' }
-		const { plugin, service, saveData } = fixture({
+		const { plugin, service, saveData } = await fixture({
 			ai: { providers: damagedProviders },
 		})
 		await service.onload()
@@ -399,7 +482,9 @@ describe('synchronized settings persistence', () => {
 		expect(saveData.mock.lastCall?.[0]).toMatchObject({
 			ai: { providers: damagedProviders },
 		})
-		const repaired = fixture({ ai: { providers: neutralProviderInputs } })
+		const repaired = await fixture({
+			ai: { providers: neutralProviderInputs },
+		})
 		await repaired.service.onload()
 		expect(Object.keys(repaired.plugin.settings.ai.providers)).toEqual([
 			'neutral-a',
@@ -408,7 +493,7 @@ describe('synchronized settings persistence', () => {
 	})
 
 	it('appends exact filter rules, deduplicates, serializes concurrent writes, and rolls back on failure', async () => {
-		const { plugin, service, saveData } = fixture({
+		const { plugin, service, saveData } = await fixture({
 			filterRules: {
 				rules: [
 					{
@@ -485,7 +570,7 @@ describe('synchronized settings persistence', () => {
 			)
 		}
 		try {
-			const { vault, plugin, service, localSettingsPath } = fixture(
+			const { vault, plugin, service, localSettingsPath } = await fixture(
 				{
 					modules: { sync: ModuleState.Enabled, ai: ModuleState.Enabled },
 				},
@@ -514,7 +599,7 @@ describe('synchronized settings persistence', () => {
 	})
 
 	it('does not share nested DEFAULT_SETTINGS references across loads or mutations', async () => {
-		const first = fixture({})
+		const first = await fixture({})
 		await first.service.onload()
 		first.plugin.settings.skipLargeFiles.maxSize = '25 MB'
 		first.plugin.settings.ai.subagents.explorer.enabled =
@@ -522,7 +607,7 @@ describe('synchronized settings persistence', () => {
 		first.plugin.settings.ai.memory.path = '自定义记忆 🌱.md'
 		first.plugin.settings.ai.disabledSkills.push('demo-技能-📘')
 
-		const second = fixture({})
+		const second = await fixture({})
 		await second.service.onload()
 		expect(second.plugin.settings.skipLargeFiles.maxSize).toBe(
 			DEFAULT_SETTINGS.skipLargeFiles.maxSize,

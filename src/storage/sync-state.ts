@@ -24,8 +24,15 @@ import { isTraversalCacheCompatible } from '~/utils/traversal-cache-compat'
 import {
 	getAdapterPathMutex,
 	getLocalStateDir,
+	getLocalStatePathScope,
 	LocalState,
+	type LocalStateHost,
 } from './local-state'
+import {
+	createEncryptedLocalState,
+	getLocalVaultCipher,
+	type LocalVaultCipher,
+} from './local-crypto'
 import type { TraverseWebDAVCache } from './kv'
 
 interface Snapshot {
@@ -108,6 +115,7 @@ export interface BaselineSnapshot {
  */
 export class BaselineStore {
 	private readonly mutex: AsyncMutex
+	private readonly vault: Vault
 	private readonly buckets = new Map<BaselineBucketId, LocalState<Snapshot>>()
 
 	private get diskState(): Map<BaselineBucketId, BucketDiskState> | undefined {
@@ -133,10 +141,11 @@ export class BaselineStore {
 	}
 
 	constructor(
-		private readonly vault: Vault,
+		private readonly host: LocalStateHost,
 		readonly directory: string,
 	) {
-		this.mutex = getAdapterPathMutex(vault.adapter, directory)
+		this.vault = host.vault
+		this.mutex = getAdapterPathMutex(host.vault.adapter, directory)
 	}
 
 	bucketPath(id: BaselineBucketId): string {
@@ -150,8 +159,8 @@ export class BaselineStore {
 	private bucket(id: BaselineBucketId): LocalState<Snapshot> {
 		let state = this.buckets.get(id)
 		if (!state) {
-			state = new LocalState(
-				this.vault,
+			state = createEncryptedLocalState(
+				this.host,
 				this.bucketPath(id),
 				(value): value is Snapshot => isBucketSnapshot(id, value),
 			)
@@ -310,6 +319,8 @@ export class SyncLocalState {
 	private baselinePreparation?: Promise<void>
 	private legacyBaselineResolved = false
 	private readonly binding: string
+	private readonly vault: Vault
+	private readonly cipher: LocalVaultCipher
 
 	static async forPlugin(
 		plugin: NutstorePlugin,
@@ -320,7 +331,7 @@ export class SyncLocalState {
 		const remoteBaseDir = plugin.remoteBaseDir
 		const connection = plugin.getConnectionSnapshot(settings)
 		return new SyncLocalState(
-			vault,
+			{ vault, secretStorage: plugin.app.secretStorage },
 			await plugin.getRemoteAccountId(connection),
 			endpoint,
 			remoteBaseDir,
@@ -328,20 +339,22 @@ export class SyncLocalState {
 	}
 
 	constructor(
-		private readonly vault: Vault,
+		host: LocalStateHost,
 		account: string,
 		endpoint: string,
 		private readonly remoteBaseDir: string,
 	) {
+		this.vault = host.vault
+		this.cipher = getLocalVaultCipher(host)
 		this.binding = getSyncBindingKey(account, endpoint, remoteBaseDir)
 		this.directory = join(
-			getLocalStateDir(vault.configDir),
+			getLocalStateDir(host.vault.configDir),
 			'bindings',
 			this.binding,
 		)
-		this.baseline = new BaselineStore(vault, join(this.directory, 'baseline'))
-		this.traversal = new LocalState(
-			vault,
+		this.baseline = new BaselineStore(host, join(this.directory, 'baseline'))
+		this.traversal = createEncryptedLocalState(
+			host,
 			join(this.directory, 'traversal.json'),
 			(value): value is TraverseWebDAVCache =>
 				isTraversalCacheCompatible(value, remoteBaseDir),
@@ -386,7 +399,11 @@ export class SyncLocalState {
 	private async readVerifiedBaseLocked(path: string, key: string) {
 		if (!(await this.vault.adapter.exists(path))) return null
 		try {
-			const bytes = await this.vault.adapter.readBinary(path)
+			const stored = await this.vault.adapter.readBinary(path)
+			const bytes = await this.cipher.decryptBinary(
+				getLocalStatePathScope(this.vault.configDir, path),
+				stored,
+			)
 			return (await sha256Base64(bytes)) === key ? new Blob([bytes]) : null
 		} catch {
 			return null
@@ -408,8 +425,12 @@ export class SyncLocalState {
 			async () => {
 				if (await this.readVerifiedBaseLocked(path, key)) return
 				await mkdirsVault(this.vault, this.baseDirectory)
-				await this.vault.adapter.writeBinary(path, bytes)
-				await verifyAdapterBytes(this.vault, path, bytes)
+				const encrypted = await this.cipher.encryptBinary(
+					getLocalStatePathScope(this.vault.configDir, path),
+					bytes,
+				)
+				await this.vault.adapter.writeBinary(path, encrypted)
+				await verifyAdapterBytes(this.vault, path, encrypted)
 			},
 		)
 		return key

@@ -79,8 +79,9 @@ function createViewFixture() {
 		entry.bytes = bytes
 	}
 
+	const localStore = new MemoryVault()
 	const vault = Object.assign(new Events(), {
-		adapter: new MemoryVault().adapter,
+		adapter: localStore.adapter,
 		configDir: '.obsidian',
 		getName: () => TEST_VAULT,
 		getFiles: () => Array.from(files.values(), (entry) => entry.file),
@@ -140,7 +141,12 @@ function createViewFixture() {
 		getLeaf: vi.fn(() => new WorkspaceLeaf()),
 	})
 
-	const app = { vault, fileManager, workspace }
+	const app = {
+		vault,
+		fileManager,
+		workspace,
+		secretStorage: localStore.secretStorage,
+	}
 	const leaf = new WorkspaceLeaf()
 	;(leaf as unknown as { app: unknown }).app = app
 

@@ -46,12 +46,7 @@ async function fixture(localPath = '示例📁/条目🌿.md') {
 			{ vault: vault.vault, webdav: remote.client },
 			snapshot,
 			allowsCopyPath,
-			new SyncLocalState(
-				vault.vault,
-				'账号🌱',
-				'https://example.test/dav',
-				root,
-			),
+			new SyncLocalState(vault.app, '账号🌱', 'https://example.test/dav', root),
 		)
 	return {
 		clock,

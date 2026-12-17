@@ -1,5 +1,12 @@
-import type { DataAdapter, FileManager, Stat, Vault } from 'obsidian'
+import type {
+	DataAdapter,
+	FileManager,
+	SecretStorage,
+	Stat,
+	Vault,
+} from 'obsidian'
 import { normalizePath, TAbstractFile, TFile, TFolder } from 'obsidian'
+import { asSecretStorage, MemorySecretStorage } from './memory-secret-storage'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8')
@@ -87,7 +94,13 @@ export class MemoryVault {
 	readonly adapter: DataAdapter
 	readonly vault: Vault
 	readonly fileManager: FileManager
-	readonly app: { vault: Vault; fileManager: FileManager }
+	readonly secrets = new MemorySecretStorage()
+	readonly secretStorage: SecretStorage
+	readonly app: {
+		vault: Vault
+		fileManager: FileManager
+		secretStorage: SecretStorage
+	}
 
 	constructor(options?: {
 		name?: string
@@ -102,7 +115,12 @@ export class MemoryVault {
 		this.adapter = this.buildAdapter()
 		this.vault = this.buildVault()
 		this.fileManager = this.buildFileManager()
-		this.app = { vault: this.vault, fileManager: this.fileManager }
+		this.secretStorage = asSecretStorage(this.secrets)
+		this.app = {
+			vault: this.vault,
+			fileManager: this.fileManager,
+			secretStorage: this.secretStorage,
+		}
 	}
 
 	private timestamp(): number {

@@ -141,7 +141,7 @@ async function fixture(policy: SyncPolicy) {
 	}
 
 	const state = new SyncLocalState(
-		local.vault,
+		local.app,
 		'neutral-test-account',
 		DEFAULT_NS_DAV_ENDPOINT,
 		REMOTE_BASE,

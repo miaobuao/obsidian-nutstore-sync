@@ -139,7 +139,7 @@ describe('sync-baseline legacy migration', () => {
 		await mem.vault.adapter.write(bindingPath, '{corrupted json')
 
 		const target = new SyncLocalState(
-			mem.vault,
+			mem.app,
 			'账号 🌿',
 			'https://dav.example.test/dav',
 			remoteBaseDir,
@@ -162,6 +162,18 @@ describe('sync-baseline legacy migration', () => {
 		expect(new TextDecoder().decode(await storedBase!.arrayBuffer())).toBe(
 			contentText,
 		)
+		const bucketRaw =
+			mem.readTextDirect(target.baseline.bucketPathFor(validPath)) ?? ''
+		expect(bucketRaw).toContain('"format":"nutstore-sync-aead"')
+		expect(bucketRaw).not.toContain(validPath)
+		expect(bucketRaw).not.toContain('etag-1')
+		const baseRaw = mem.readBytesDirect(
+			join(target.directory, 'bases', encodeURIComponent(baseKey)),
+		)
+		expect(baseRaw?.slice(0, 4)).toEqual(
+			new Uint8Array([0x4e, 0x53, 0x41, 0x45]),
+		)
+		expect(new TextDecoder().decode(baseRaw)).not.toContain(contentText)
 		expect(await mem.vault.adapter.exists(join(legacyDir, 'v1.json'))).toBe(
 			true,
 		)
@@ -207,7 +219,7 @@ describe('sync-baseline legacy migration', () => {
 
 		await markLegacySyncBaselineSkipped(mem.vault, remoteSkipped)
 		const targetSkipped = new SyncLocalState(
-			mem.vault,
+			mem.app,
 			'acc-1',
 			'https://dav.example.test/dav',
 			remoteSkipped,
@@ -239,7 +251,7 @@ describe('sync-baseline legacy migration', () => {
 			JSON.stringify(evictedBinding),
 		)
 		const targetEvicted = new SyncLocalState(
-			mem.vault,
+			mem.app,
 			'acc-1',
 			'https://dav.example.test/dav',
 			remoteEvicted,
@@ -293,7 +305,7 @@ describe('sync-baseline legacy migration', () => {
 			// Run 1: read failure does not throw or write v1.json when sync aborts before committing records.
 			const firstRun = new SyncRecord(
 				new SyncLocalState(
-					mem.vault,
+					mem.app,
 					'账号 🌿',
 					'https://dav.example.test/dav',
 					remoteBaseDir,
@@ -308,7 +320,7 @@ describe('sync-baseline legacy migration', () => {
 				.mockReturnValueOnce(false)
 			const fallbackRun = new SyncRecord(
 				new SyncLocalState(
-					mem.vault,
+					mem.app,
 					'账号 🌿',
 					'https://dav.example.test/dav',
 					remoteBaseDir,
@@ -321,7 +333,7 @@ describe('sync-baseline legacy migration', () => {
 			// Run 2: once IndexedDB recovers before any new disk baseline is committed, migration succeeds.
 			const retryRun = new SyncRecord(
 				new SyncLocalState(
-					mem.vault,
+					mem.app,
 					'账号 🌿',
 					'https://dav.example.test/dav',
 					remoteBaseDir,
@@ -365,7 +377,7 @@ describe('sync-baseline legacy migration', () => {
 		try {
 			const healingSync = new SyncRecord(
 				new SyncLocalState(
-					mem.vault,
+					mem.app,
 					'账号 🌿',
 					'https://dav.example.test/dav',
 					healedDir,
@@ -385,7 +397,7 @@ describe('sync-baseline legacy migration', () => {
 			// Later runs keep the new disk baseline even if IndexedDB becomes readable again.
 			const nextSync = new SyncRecord(
 				new SyncLocalState(
-					mem.vault,
+					mem.app,
 					'账号 🌿',
 					'https://dav.example.test/dav',
 					healedDir,
@@ -443,7 +455,7 @@ describe('sync-baseline legacy migration', () => {
 			new Map([[recordPath, legacyTextRecord]]),
 		)
 		const target = new SyncLocalState(
-			mem.vault,
+			mem.app,
 			'账号 🌿',
 			'https://dav.example.test/dav',
 			remoteBaseDir,

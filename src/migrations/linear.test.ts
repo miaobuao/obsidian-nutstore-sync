@@ -75,3 +75,23 @@ it('advances separate filter rules and download chunk size to the current synced
 		changed: false,
 	})
 })
+
+it('extracts the 1.6.2 SSO response from synced settings', () => {
+	const response = '示例 SSO 响应 🌱'
+	const migrated = migrateSyncedSettings({
+		oauthResponseText: response,
+		remoteDir: '同步目录 📘',
+	})
+
+	expect(migrated).toEqual({
+		changed: true,
+		legacy: {},
+		legacyOAuthResponseText: response,
+		settings: { remoteDir: '同步目录 📘' },
+	})
+	expect(migrateSyncedSettings({ oauthResponseText: '' })).toEqual({
+		changed: true,
+		legacy: {},
+		settings: {},
+	})
+})

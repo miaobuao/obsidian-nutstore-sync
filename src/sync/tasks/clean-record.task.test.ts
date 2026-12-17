@@ -12,7 +12,7 @@ import { MemoryVault } from '@test/harness/memory-vault'
 function recordsFixture() {
 	return new SyncRecord(
 		new SyncLocalState(
-			new MemoryVault().vault,
+			new MemoryVault().app,
 			'账号🌱',
 			'https://example.test/dav',
 			'/条目📘',

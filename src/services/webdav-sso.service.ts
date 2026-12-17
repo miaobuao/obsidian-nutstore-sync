@@ -9,9 +9,10 @@ import { join } from 'path-browserify'
 import { obsidianFetch } from '~/ai/transport/obsidian-fetch'
 import { DEFAULT_NS_SSO_ENDPOINT } from '~/consts'
 import { emitSsoReceive } from '~/events/sso-receive'
-import { guardIO, guardVault } from '~/modules/guard-io'
+import { guardAppIO, guardIO } from '~/modules/guard-io'
 import type { ModuleScope } from '~/modules/lifecycle'
-import { getLocalStateDir, LocalState } from '~/storage/local-state'
+import { createEncryptedLocalState } from '~/storage/local-crypto'
+import { getLocalStateDir } from '~/storage/local-state'
 import { isAbortError } from '~/utils/abort'
 import { AsyncMutex } from '~/utils/async-lock'
 import logger from '~/utils/logger'
@@ -132,12 +133,12 @@ export default class WebDavSsoService extends BaseService {
 	}
 
 	private createPendingState(scope?: ModuleScope) {
-		const vault = scope
-			? guardVault(this.plugin.app.vault, scope.check, scope.track)
-			: this.plugin.app.vault
-		return new LocalState<PendingWebDavSsoSession>(
-			vault,
-			join(getLocalStateDir(this.plugin.app.vault.configDir), PENDING_SSO_FILE),
+		const app = scope
+			? guardAppIO(this.plugin.app, scope.check, scope.track)
+			: this.plugin.app
+		return createEncryptedLocalState(
+			app,
+			join(getLocalStateDir(app.vault.configDir), PENDING_SSO_FILE),
 			isPendingWebDavSsoSession,
 		)
 	}

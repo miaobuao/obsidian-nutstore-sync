@@ -2,6 +2,7 @@ import { createDeferred } from '@test/harness/async-scheduler'
 import { MemoryVault } from '@test/harness/memory-vault'
 import { describe, expect, it, vi } from 'vitest'
 import type { SyncRecordModel } from '~/model/sync-record.model'
+import { createEncryptedLocalState } from './local-crypto'
 import { getLocalStateDir, LocalState } from './local-state'
 import { SyncRecord } from './sync-record'
 import {
@@ -35,11 +36,11 @@ function createTestRecord(path: string, mtime = 1): SyncRecordModel {
 
 describe('device-local state', () => {
 	it('isolates a baseline and merge base by account, endpoint, and normalized remote directory', async () => {
-		const { vault } = new MemoryVault()
+		const memory = new MemoryVault()
 		const personal = 'https://personal.example.test/dav'
 		const enterprise = 'https://team.example.test/tenant/dav'
 		const folder = '/样式🌱/条目📘/'
-		const state = new SyncLocalState(vault, '账号🌱', personal, folder)
+		const state = new SyncLocalState(memory.app, '账号🌱', personal, folder)
 		const bytes = new TextEncoder().encode('共同版本 📘').buffer
 		const key = await state.storeBase(bytes)
 		const recordPath = '条目📘.md'
@@ -63,15 +64,17 @@ describe('device-local state', () => {
 			},
 		}
 		await new SyncRecord(state).setRecords(new Map([[recordPath, record]]))
-		await vault.adapter.write(
+		const rawBaseline = await memory.adapter.read(
 			state.baseline.bucketPathFor(recordPath),
-			JSON.stringify({
-				status: 'review',
-				records: [[recordPath, record]],
-			}),
 		)
+		expect(rawBaseline).toContain('"format":"nutstore-sync-aead"')
+		expect(rawBaseline).not.toContain(recordPath)
+		const rawBase = await memory.adapter.readBinary(
+			`${state.directory}/bases/${encodeURIComponent(key)}`,
+		)
+		expect(new TextDecoder().decode(rawBase)).not.toContain('共同版本')
 		const equivalent = new SyncLocalState(
-			vault,
+			memory.app,
 			'账号🌱',
 			personal,
 			'/样式🌱//条目📘/.',
@@ -81,7 +84,7 @@ describe('device-local state', () => {
 		)
 		expect(await (await equivalent.getBase(key))?.arrayBuffer()).toEqual(bytes)
 		const enterpriseState = new SyncLocalState(
-			vault,
+			memory.app,
 			'账号🌱',
 			enterprise,
 			folder,
@@ -94,8 +97,8 @@ describe('device-local state', () => {
 			recordPath,
 		])
 		for (const other of [
-			new SyncLocalState(vault, '另一个账号🍃', personal, folder),
-			new SyncLocalState(vault, '账号🌱', personal, '/另一目录🌱/'),
+			new SyncLocalState(memory.app, '另一个账号🍃', personal, folder),
+			new SyncLocalState(memory.app, '账号🌱', personal, '/另一目录🌱/'),
 		]) {
 			expect(await new SyncRecord(other).getRecords()).toEqual(new Map())
 			expect(await other.getBase(key)).toBeNull()
@@ -131,10 +134,54 @@ describe('device-local state', () => {
 		})
 	})
 
+	it('encrypts sensitive local state, rejects a dropped write, and fails closed on tampering or key loss', async () => {
+		const memory = new MemoryVault({ configDir: '.配置 ⚙️' })
+		const path = `${getLocalStateDir(memory.vault.configDir)}/settings.json`
+		const accepts = (value: unknown): value is { token: string } =>
+			typeof value === 'object' &&
+			value !== null &&
+			'token' in value &&
+			typeof (value as { token?: unknown }).token === 'string'
+		const state = createEncryptedLocalState(memory.app, path, accepts)
+		const write = vi
+			.spyOn(memory.adapter, 'write')
+			.mockResolvedValueOnce(undefined)
+		await expect(state.write({ token: '示例凭据 🔑' })).rejects.toThrow(
+			'did not verify',
+		)
+		write.mockRestore()
+		expect(await state.read()).toEqual({ damaged: false })
+
+		await state.write({ token: '有效的示例凭据 🌱' })
+		const raw = await memory.adapter.read(path)
+		expect(raw).toContain('"format":"nutstore-sync-aead"')
+		expect(raw).not.toContain('有效的示例凭据')
+		expect(raw).not.toContain('token')
+		expect(await state.read()).toEqual({
+			value: { token: '有效的示例凭据 🌱' },
+			damaged: false,
+		})
+
+		const envelope = JSON.parse(raw) as { ciphertext: string }
+		const replacement = envelope.ciphertext[0] === 'A' ? 'B' : 'A'
+		const tampered = JSON.stringify({
+			...envelope,
+			ciphertext: `${replacement}${envelope.ciphertext.slice(1)}`,
+		})
+		await memory.adapter.write(path, tampered)
+		expect(await state.read()).toEqual({ damaged: true })
+
+		await state.write({ token: '恢复后的示例凭据 🌿' })
+		memory.secrets.values.clear()
+		const fresh = createEncryptedLocalState(memory.app, path, accepts)
+		expect(await fresh.read()).toEqual({ damaged: true })
+	})
+
 	it('shards baseline into 16 path-hash buckets with differential writes and single-bucket lookup', async () => {
-		const { vault, adapter } = new MemoryVault()
+		const memory = new MemoryVault()
+		const { adapter } = memory
 		const state = new SyncLocalState(
-			vault,
+			memory.app,
 			'账号🌱',
 			'https://personal.example.test/dav',
 			'/样式🌱/',
@@ -223,9 +270,10 @@ describe('device-local state', () => {
 	})
 
 	it('isolates a damaged or mismatched bucket without losing other buckets or GC safety', async () => {
-		const { vault, adapter } = new MemoryVault()
+		const memory = new MemoryVault()
+		const { adapter } = memory
 		const state = new SyncLocalState(
-			vault,
+			memory.app,
 			'账号🌱',
 			'https://personal.example.test/dav',
 			'/样式🌱/',
@@ -235,6 +283,8 @@ describe('device-local state', () => {
 			{ length: 48 },
 			(_, i) => `其他-${i}/条目-${i}🧩.md`,
 		).find((p) => getBaselineBucketId(p) !== getBaselineBucketId(pathA))!
+		const bucketA = state.baseline.bucketPathFor(pathA)
+		const bucketB = state.baseline.bucketPathFor(pathB)
 
 		const retainedBase = await state.storeBase(
 			new TextEncoder().encode('保留基底 📘').buffer,
@@ -252,7 +302,7 @@ describe('device-local state', () => {
 		)
 
 		// Corrupt only bucket A; bucket B stays intact
-		await adapter.write(state.baseline.bucketPathFor(pathA), '{"半截 🧩')
+		await adapter.write(bucketA, '{"半截 🧩')
 		const partialRead = await state.baseline.read()
 		expect(partialRead.damaged).toBe(true)
 		expect([...partialRead.records.keys()]).toEqual([pathB])
@@ -261,11 +311,9 @@ describe('device-local state', () => {
 		expect(await state.collectBases()).toBe(0)
 		expect(await state.getBase(orphanBase)).not.toBeNull()
 
-		// Writing a record into the wrong bucket is also treated as damaged
-		await adapter.write(
-			state.baseline.bucketPathFor(pathA),
-			JSON.stringify({ records: [[pathB, createTestRecord(pathB, 1)]] }),
-		)
+		// Ciphertext bound to another bucket path is also treated as damaged
+		const encryptedBucketB = await adapter.read(bucketB)
+		await adapter.write(bucketA, encryptedBucketB)
 		const mismatchedRead = await state.baseline.read()
 		expect(mismatchedRead.damaged).toBe(true)
 		expect([...mismatchedRead.records.keys()]).toEqual([pathB])
@@ -277,18 +325,17 @@ describe('device-local state', () => {
 			]),
 		)
 		expect(await state.baseline.read()).toMatchObject({ damaged: false })
-		expect(await adapter.exists(state.baseline.bucketPathFor(pathA))).toBe(
-			false,
-		)
+		expect(await adapter.exists(bucketA)).toBe(false)
 		expect(await state.collectBases()).toBe(1)
 		expect(await state.getBase(orphanBase)).toBeNull()
 		expect(await state.getBase(retainedBase)).not.toBeNull()
 	})
 
 	it('holds the baseline lock until outstanding bucket writes settle after a failure', async () => {
-		const { vault, adapter } = new MemoryVault()
+		const memory = new MemoryVault()
+		const { adapter } = memory
 		const state = new SyncLocalState(
-			vault,
+			memory.app,
 			'账号 🌱',
 			'https://example.test/dav',
 			'/样例 📘/',
@@ -327,7 +374,7 @@ describe('device-local state', () => {
 			.catch((error: unknown) => error)
 		await started.promise
 		const retry = new SyncLocalState(
-			vault,
+			memory.app,
 			'账号 🌱',
 			'https://example.test/dav',
 			'/样例 📘/',

@@ -158,7 +158,7 @@ function createSyncWorld(options?: {
 	} as unknown as NutstorePlugin
 
 	const storage = new SyncLocalState(
-		vault.vault,
+		vault.app,
 		'sim-account',
 		getNutstoreDavEndpoint(settings),
 		REMOTE_BASE_DIR,

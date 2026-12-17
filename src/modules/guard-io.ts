@@ -64,10 +64,15 @@ export function guardAppIO(
 ): App {
 	const vault = guardVault(app.vault, check, track)
 	const fileManager = guardIO(app.fileManager, check, track)
+	const secretStorage =
+		app.secretStorage === undefined
+			? undefined
+			: guardIO(app.secretStorage, check, track)
 	return new Proxy(app, {
 		get(target, key) {
 			if (key === 'vault') return vault
 			if (key === 'fileManager') return fileManager
+			if (key === 'secretStorage' && secretStorage) return secretStorage
 			return Reflect.get(target, key) as unknown
 		},
 	})

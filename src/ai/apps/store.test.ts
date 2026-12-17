@@ -14,6 +14,10 @@ import { newAppState } from './store'
 import { MAX_VALUE_BYTES } from './capabilities/kv'
 import { AppStore } from './store'
 import { AppLifecycleQueue } from './lifecycle'
+import {
+	asSecretStorage,
+	MemorySecretStorage,
+} from '@test/harness/memory-secret-storage'
 import { writeLocalTextAtomic } from '~/utils/local-vault-io'
 
 const disk = vi.hoisted(() => new Map<string, string>())
@@ -72,10 +76,22 @@ const adapter = {
 		}
 		return { files, folders: [...folders] }
 	},
+	read: async (path: string) => {
+		const target = normalize(path)
+		if (!disk.has(target)) throw new Error(`Missing file: ${target}`)
+		return disk.get(target)!
+	},
+	write: async (path: string, content: string) => {
+		disk.set(normalize(path), content)
+	},
+	remove: async (path: string) => {
+		disk.delete(normalize(path))
+	},
 }
 const app = {
 	vault: { adapter, configDir: '.obsidian' },
 	fileManager: {},
+	secretStorage: asSecretStorage(new MemorySecretStorage()),
 } as unknown as ConstructorParameters<typeof AppStore>[0]
 
 function directory(id: string) {
@@ -540,7 +556,13 @@ describe('App store over real vault directories', () => {
 			created.id,
 		)
 		expect(reloaded.autoApprovedOperations).toEqual(['write', 'mkdir'])
-		expect(JSON.parse(disk.get(permissionsPath)!)).toEqual(reloaded)
+		const raw = disk.get(permissionsPath)!
+		expect(raw).toContain('"format":"nutstore-sync-aead"')
+		expect(raw).not.toContain('autoApprovedOperations')
+		expect(JSON.parse(raw)).toMatchObject({
+			format: 'nutstore-sync-aead',
+			scope: `app-permissions/${created.id}.json`,
+		})
 
 		await store.revokePermission(created.id, 'write')
 		expect(
@@ -572,7 +594,7 @@ describe('App store over real vault directories', () => {
 		)
 	})
 
-	it('migrates legacy vault permissions.json into device-local state and removes the synced copy', async () => {
+	it('ignores legacy vault permissions.json instead of migrating or trusting it', async () => {
 		const fixture = seedApp('org.example.legacy')
 		const legacyPath = `${directory(fixture.id)}/${APP_PERMISSIONS_FILE}`
 		seedFile(
@@ -585,21 +607,14 @@ describe('App store over real vault directories', () => {
 		)
 		const store = new AppStore(app, lifecycle)
 
-		const failure = new Error('设备写入失败 📘')
-		vi.mocked(writeLocalTextAtomic).mockRejectedValueOnce(failure)
-		await expect(store.readPermissions(fixture.id)).rejects.toBe(failure)
-		expect(disk.has(legacyPath)).toBe(true)
-
 		expect(await store.readPermissions(fixture.id)).toEqual({
 			schemaVersion: 1,
-			autoApprovedOperations: ['write'],
-			updatedAt: 123,
+			autoApprovedOperations: [],
+			updatedAt: 0,
 		})
-		expect(disk.has(legacyPath)).toBe(false)
+		expect(disk.has(legacyPath)).toBe(true)
 		expect(
-			JSON.parse(
-				disk.get(appPermissionsStatePath(app.vault.configDir, fixture.id))!,
-			),
-		).toMatchObject({ autoApprovedOperations: ['write'] })
+			disk.has(appPermissionsStatePath(app.vault.configDir, fixture.id)),
+		).toBe(false)
 	})
 })

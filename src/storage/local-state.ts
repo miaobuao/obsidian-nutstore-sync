@@ -1,4 +1,4 @@
-import type { Vault } from 'obsidian'
+import type { SecretStorage, Vault } from 'obsidian'
 import { dirname, join } from 'path-browserify'
 import { getIOIdentity } from '~/modules/guard-io'
 import { AsyncMutex } from '~/utils/async-lock'
@@ -39,6 +39,25 @@ export function isLocalStatePath(path: string, configDir: string) {
 	return normalized === localDir || normalized.startsWith(`${localDir}/`)
 }
 
+export function getLocalStatePathScope(configDir: string, path: string) {
+	const prefix = `${getLocalStateDir(configDir)}/`
+	const normalized = normalizeVaultPath(path)
+	if (!normalized.startsWith(prefix)) {
+		throw new Error(`Not a local state path: ${path}`)
+	}
+	return normalized.slice(prefix.length)
+}
+
+export interface LocalStateCodec {
+	encode(plaintext: string): Promise<string>
+	decode(stored: string): Promise<string>
+}
+
+export interface LocalStateHost {
+	readonly vault: Vault
+	readonly secretStorage: SecretStorage
+}
+
 export interface LocalStateSnapshot<T> {
 	value?: T
 	/** The file exists but is unreadable or no longer matches the expected shape. */
@@ -59,6 +78,7 @@ export class LocalState<T> {
 		private readonly vault: Vault,
 		readonly path: string,
 		private readonly accepts: (value: unknown) => value is T,
+		private readonly codec?: LocalStateCodec,
 	) {
 		this.mutex = getAdapterPathMutex(vault.adapter, path)
 	}
@@ -74,7 +94,8 @@ export class LocalState<T> {
 				return { damaged: true }
 			}
 			try {
-				const value = JSON.parse(raw) as unknown
+				const decoded = this.codec ? await this.codec.decode(raw) : raw
+				const value = JSON.parse(decoded) as unknown
 				return this.accepts(value)
 					? { value, damaged: false }
 					: { damaged: true }
@@ -89,7 +110,8 @@ export class LocalState<T> {
 			if (!this.accepts(value))
 				throw new Error(`Invalid local state: ${this.path}`)
 			await mkdirsVault(this.vault, dirname(this.path))
-			const raw = JSON.stringify(value)
+			const serialized = JSON.stringify(value)
+			const raw = this.codec ? await this.codec.encode(serialized) : serialized
 			await this.vault.adapter.write(this.path, raw)
 			const actual = await this.vault.adapter
 				.read(this.path)

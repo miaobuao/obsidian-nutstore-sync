@@ -12,6 +12,7 @@ import {
 } from '~/ai/tools/settings-whitelist'
 import i18n from '~/i18n'
 import { migrateDeviceSettings } from '~/migrations/device-settings'
+import { decryptLegacyOAuthResponse } from '~/migrations/legacy-sso'
 import {
 	migrateSyncedSettings,
 	type LegacyDeviceModules,
@@ -27,7 +28,8 @@ import {
 	SessionAppOpenMode,
 	SyncPolicy,
 } from '~/settings'
-import { getLocalStateDir, LocalState } from '~/storage/local-state'
+import { createEncryptedLocalState } from '~/storage/local-crypto'
+import { getLocalStateDir } from '~/storage/local-state'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import { DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE } from '~/utils/download-chunk-size'
 import { AsyncMutex } from '~/utils/async-lock'
@@ -49,6 +51,8 @@ export default class SettingsService extends BaseService {
 	}
 	private deviceSettingsNotice?: Notice
 	private legacyModules: LegacyDeviceModules = {}
+	private legacyOAuthResponseText?: string
+	private localSettingsDamaged = false
 	private readonly filterRulesMutex = new AsyncMutex()
 	private readonly debouncedReloadSettingsFromDisk = debounce(() => {
 		void this.reloadSettingsFromDisk()
@@ -59,8 +63,8 @@ export default class SettingsService extends BaseService {
 	}
 
 	private get localState() {
-		return new LocalState(
-			this.plugin.app.vault,
+		return createEncryptedLocalState(
+			this.plugin.app,
 			join(getLocalStateDir(this.plugin.app.vault.configDir), 'settings.json'),
 			isRecord,
 		)
@@ -79,11 +83,13 @@ export default class SettingsService extends BaseService {
 		this.invalidProviders = undefined
 		const loaded = (await this.plugin.loadData()) as unknown
 		const {
-			settings: { ssoCredentials, ...stored },
+			settings: stored,
 			legacy,
 			changed,
+			legacyOAuthResponseText,
 		} = migrateSyncedSettings(asRecord(loaded) ?? {})
 		this.legacyModules = legacy
+		this.legacyOAuthResponseText = legacyOAuthResponseText
 		const settings = Object.assign(
 			{},
 			DEFAULT_SETTINGS,
@@ -199,19 +205,17 @@ export default class SettingsService extends BaseService {
 			)
 		}
 		this.plugin.settings = settings
-		const local = await this.loadLocalSettings()
-		const credentials = normalizeWebDavCredentials(ssoCredentials)
-		if (credentials) {
-			// Retire the legacy copy only once the device file is readable and
-			// contains a verified login. A device's existing login takes priority.
-			if (!local) return
-			if (!local.ssoCredentials) {
-				const migrated = { ...local, ssoCredentials: credentials }
-				await this.writeLocalSettings(migrated)
-				this.plugin.localSettings = migrated
-			}
+		await this.loadLocalSettings()
+		if (
+			this.legacyOAuthResponseText &&
+			!this.localSettingsDamaged &&
+			(await this.migrateLegacySso(this.legacyOAuthResponseText))
+		) {
+			this.legacyOAuthResponseText = undefined
 		}
-		if (changed || ssoCredentials !== undefined) await this.saveSyncedSettings()
+		if (changed && !this.legacyOAuthResponseText) {
+			await this.saveSyncedSettings()
+		}
 	}
 
 	async saveSettings() {
@@ -227,12 +231,48 @@ export default class SettingsService extends BaseService {
 			...this.legacyModules,
 		}
 		delete payload.ssoCredentials
+		if (this.legacyOAuthResponseText) {
+			payload.oauthResponseText = this.legacyOAuthResponseText
+		} else {
+			delete payload.oauthResponseText
+		}
 		const ai = settings.ai
 		// An explicit provider edit replaces the fallback object.
 		if (this.invalidProviders?.fallback === ai.providers) {
 			payload.ai = { ...ai, providers: this.invalidProviders.source }
 		}
 		return this.plugin.saveData(payload)
+	}
+
+	private async migrateLegacySso(raw: string) {
+		const current = await this.localState.read()
+		if (current.damaged) return false
+		if (current.value && normalizeLocalSettings(current.value).ssoCredentials) {
+			return true
+		}
+
+		let parsed: unknown
+		try {
+			parsed = await decryptLegacyOAuthResponse(raw)
+		} catch (error) {
+			logger.warn('Could not decrypt legacy SSO response', error)
+			return true
+		}
+		const credentials = normalizeWebDavCredentials(parsed)
+		if (!credentials) {
+			logger.warn('Ignoring invalid legacy SSO response')
+			return true
+		}
+
+		const next = { ...this.plugin.localSettings, ssoCredentials: credentials }
+		try {
+			await this.writeLocalSettings(next)
+			this.plugin.localSettings = next
+			return true
+		} catch (error) {
+			logger.error('Could not persist legacy SSO credentials', error)
+			return false
+		}
 	}
 
 	async applySettingsPatch(patch: NormalizedSettingsPatch) {
@@ -282,6 +322,7 @@ export default class SettingsService extends BaseService {
 		this.plugin.localSettings = normalizeLocalSettings(
 			stored ?? (damaged ? current : undefined),
 		)
+		this.localSettingsDamaged = damaged
 		this.deviceSettingsNotice?.hide()
 		this.deviceSettingsNotice = undefined
 		if (damaged) {

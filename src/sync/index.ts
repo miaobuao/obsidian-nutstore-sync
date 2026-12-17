@@ -140,7 +140,10 @@ export class NutstoreSync {
 		)
 		this.settings = options.settings ?? plugin.settings
 		this.localState = new SyncLocalState(
-			options.stateVault,
+			{
+				vault: options.stateVault,
+				secretStorage: plugin.app.secretStorage,
+			},
 			options.remoteAccountId,
 			getNutstoreDavEndpoint(this.settings),
 			options.remoteBaseDir,

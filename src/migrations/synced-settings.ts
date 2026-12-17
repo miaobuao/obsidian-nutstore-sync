@@ -47,11 +47,15 @@ type SyncedSettingsState =
 	| { version: 2; settings: SettingsData; changed: boolean }
 
 export function migrateSyncedSettings(data: SettingsData) {
-	const { syncModule, aiModule, ...settings } = data
+	const { syncModule, aiModule, oauthResponseText, ...settings } = data
 	const legacy: LegacyDeviceModules = {
 		...(syncModule !== undefined ? { syncModule } : {}),
 		...(aiModule !== undefined ? { aiModule } : {}),
 	}
+	const legacyOAuthResponseText =
+		typeof oauthResponseText === 'string' && oauthResponseText.trim().length > 0
+			? oauthResponseText
+			: undefined
 	const filterRules = settings.filterRules as LegacyFilterRules | undefined
 	const hasSeparateRules =
 		!Array.isArray(filterRules?.rules) &&
@@ -87,5 +91,10 @@ export function migrateSyncedSettings(data: SettingsData) {
 			}
 		},
 	})
-	return { settings: result.settings, legacy, changed: result.changed }
+	return {
+		settings: result.settings,
+		legacy,
+		changed: result.changed || 'oauthResponseText' in data,
+		...(legacyOAuthResponseText ? { legacyOAuthResponseText } : {}),
+	}
 }

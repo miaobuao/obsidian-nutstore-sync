@@ -1,5 +1,4 @@
 import { requireApiVersion, type App } from 'obsidian'
-import type { ModuleState } from '~/modules/lifecycle'
 import type { SyncRunSnapshot } from '~/services/progress.service'
 import { assert } from './assert'
 import {
@@ -637,14 +636,25 @@ export async function hotTogglesFeatureModules(app: App) {
 					'Disabled AI opened or retained a ChatBox',
 				)
 			}
-			const local = JSON.parse(
-				await app.vault.adapter.read(
-					`${app.vault.configDir}/plugins/${PLUGIN_ID}/.local/settings.json`,
-				),
-			) as { modules: Record<'sync' | 'ai', ModuleState> }
+			const localPath = `${app.vault.configDir}/plugins/${PLUGIN_ID}/.local/settings.json`
+			const localRaw = await app.vault.adapter.read(localPath)
+			const localEnvelope = JSON.parse(localRaw) as {
+				format?: unknown
+				scope?: unknown
+				ciphertext?: unknown
+			}
+			await plugin.settingsService.loadLocalSettings()
 			assert(
-				local.modules.sync === state(sync) && local.modules.ai === state(ai),
+				plugin.localSettings.modules.sync === state(sync) &&
+					plugin.localSettings.modules.ai === state(ai),
 				'Module states were not persisted device-locally',
+			)
+			assert(
+				localEnvelope.format === 'nutstore-sync-aead' &&
+					localEnvelope.scope === 'settings.json' &&
+					typeof localEnvelope.ciphertext === 'string' &&
+					!localRaw.includes('"modules"'),
+				'Device-local settings were not encrypted',
 			)
 			assert(
 				!(await app.vault.adapter.exists(
