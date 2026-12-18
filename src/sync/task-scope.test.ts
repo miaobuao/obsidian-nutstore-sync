@@ -121,6 +121,7 @@ describe.each(['Notes/Section', '笔记/小节', 'Notes 笔记🌱/Section 小�
 						localPath: safePath,
 						remotePath: safePath,
 						expectedRemoteEtag: 'planned-etag',
+						expectedContentHash: `${'A'.repeat(43)}=`,
 					}),
 				),
 			).toBe(false)
@@ -133,6 +134,7 @@ describe.each(['Notes/Section', '笔记/小节', 'Notes 笔记🌱/Section 小�
 						localPath: protectedPath,
 						remotePath: protectedPath,
 						expectedRemoteEtag: 'planned-etag',
+						expectedContentHash: `${'A'.repeat(43)}=`,
 					}),
 				),
 			).toBe(false)
@@ -145,6 +147,7 @@ describe.each(['Notes/Section', '笔记/小节', 'Notes 笔记🌱/Section 小�
 						localPath: `${root}-archive/Renamed 重命名📘.bin`,
 						remotePath: `${root}-archive/Renamed 重命名📘.bin`,
 						expectedRemoteEtag: 'planned-etag',
+						expectedContentHash: `${'A'.repeat(43)}=`,
 					}),
 				),
 			).toBe(true)

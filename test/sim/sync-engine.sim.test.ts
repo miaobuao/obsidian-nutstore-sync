@@ -1,4 +1,5 @@
 import * as fc from 'fast-check'
+import { Platform } from 'obsidian'
 import { objectHash } from 'ohash'
 import {
 	afterEach,
@@ -21,12 +22,10 @@ import {
 	legacyBaseBlobKV,
 	legacySyncRecordKV,
 } from '~/migrations/sync-baseline'
-import type { SyncRecordModel } from '~/model/sync-record.model'
 import { guardVault } from '~/modules/guard-io'
 import {
 	DEFAULT_LOCAL_SETTINGS,
 	DEFAULT_SETTINGS,
-	SyncMode,
 	SyncPolicy,
 	type NutstoreLocalSettings,
 	type NutstoreSettings,
@@ -38,6 +37,8 @@ import { NutstoreSync, SyncStartMode } from '~/sync'
 import { buildConflictCopyPath } from '~/sync/core/conflict-copy'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import MoveRemoteTask from '~/sync/tasks/move-remote.task'
+import PullTask from '~/sync/tasks/pull.task'
+import PushTask from '~/sync/tasks/push.task'
 import RemoveRemoteTask from '~/sync/tasks/remove-remote.task'
 import { optimizeTasksForExecution } from '~/sync/utils/optimize-tasks'
 import { apiLimiter } from '~/utils/api-limiter'
@@ -47,6 +48,7 @@ import {
 	isPathIncluded,
 	type GlobFilterRule,
 } from '~/utils/glob-match'
+import { onLocalPathChanged } from '~/utils/local-vault-io'
 import { getNutstoreDavEndpoint } from '~/utils/nutstore-endpoints'
 import { sha256Base64, sha256Hex } from '~/utils/sha256'
 import { statVaultItem } from '~/utils/stat-vault-item'
@@ -68,7 +70,7 @@ const SIM_PATHS = [
 	'archive/记录 [draft]+v2.md',
 	'data/settings.json',
 	'workspace/条目👨‍👩‍👧‍👦.md',
-	'loose.md',
+	'same-size.md',
 ]
 
 const SIM_CONTENTS = [
@@ -106,7 +108,7 @@ interface SyncWorld {
 function createSyncWorld(options?: {
 	policy?: SyncPolicy
 	conflictStrategy?: ConflictStrategy
-	syncMode?: SyncMode
+	enterpriseBaseUrl?: string
 	filterRules?: GlobFilterRule[]
 	clockSkewMs?: number
 	deltaModifiedOffsetMs?: number
@@ -125,11 +127,10 @@ function createSyncWorld(options?: {
 		...DEFAULT_SETTINGS,
 		filterRules: { rules: options?.filterRules ?? [] },
 		loginMode: 'manual',
-		nutstoreEnterpriseBaseUrl: 'https://sim.nutstore.test',
+		nutstoreEnterpriseBaseUrl: options?.enterpriseBaseUrl ?? '',
 		configDirSyncMode: 'none',
 		conflictStrategy:
 			options?.conflictStrategy ?? ConflictStrategy.NoConflictMerge,
-		syncMode: options?.syncMode ?? SyncMode.STRICT,
 		confirmBeforeSync: false,
 		confirmBeforeDeleteInAutoSync: false,
 	}
@@ -360,12 +361,7 @@ async function assertRecordsHonest(
 		const copy = new Uint8Array(localBytes!.byteLength)
 		copy.set(localBytes!)
 		const expectedHash = await sha256Base64(copy.buffer)
-		if (record.contentHash) {
-			expect(record.contentHash).toBe(expectedHash)
-		}
-		if (record.base?.key) {
-			expect(record.base.key).toBe(expectedHash)
-		}
+		expect(record.contentHash).toBe(expectedHash)
 	}
 }
 
@@ -438,16 +434,368 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		obsidianRuntime.reset()
 	})
 
-	it('uses loose mode automatically for same-length files on a new binding', async () => {
-		const world = createSyncWorld({ syncMode: SyncMode.LOOSE })
-		const path = '图形🎨/条目🌱.md'
-		world.vault.seedFile(path, '圆形 🟢')
-		world.remote.seedFile(`${REMOTE_BASE_DIR}${path}`, '方形 🟩')
-		expect((await runSync(world)).completed).toBe(true)
-		expect(world.userMutations()).toHaveLength(0)
-		expect(world.remote.mutatingOps).toHaveLength(0)
-		expect(await world.syncRecord.getRecord(path)).toBeDefined()
+	it.each(
+		[SyncPolicy.TwoWay, SyncPolicy.SendOnly, SyncPolicy.ReceiveOnly].flatMap(
+			(policy) =>
+				['', 'https://enterprise.sim.test'].map(
+					(endpoint) => [policy, endpoint] as const,
+				),
+		),
+	)(
+		'%s at endpoint %s witnesses equality from a depth-1 listing without transferring the file',
+		async (policy, enterpriseBaseUrl) => {
+			const world = createSyncWorld({ policy, enterpriseBaseUrl })
+			const path = '图形🎨/条目🌱.md'
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			const text = '圆形 🟢'
+			world.vault.seedFile(path, text)
+			world.remote.seedFile(absPath, text)
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			expect(world.userMutations()).toHaveLength(0)
+			expect(world.remote.mutatingOps).toHaveLength(0)
+			expect(world.remote.ops.some((op) => op.path === absPath)).toBe(false)
+			expect(await world.syncRecord.getRecord(path)).toMatchObject({
+				contentHash: await sha256Base64(encoder.encode(text)),
+			})
+			await assertRecordsHonest(world)
+			world.remote.clearOps()
+			const resourceReads = world.vault.resourceReads.length
+			let repeatedLocalReads = 0
+			world.vault.faults.onRead = (readPath) => {
+				if (readPath === path) repeatedLocalReads++
+			}
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			expect(world.remote.ops.some((op) => op.path === absPath)).toBe(false)
+			expect(repeatedLocalReads).toBe(0)
+			expect(world.vault.resourceReads).toHaveLength(resourceReads)
+		},
+	)
+
+	it.each([SyncPolicy.TwoWay, SyncPolicy.SendOnly, SyncPolicy.ReceiveOnly])(
+		'%s does not equate same-length, divergent first-bind files',
+		async (policy) => {
+			const world = createSyncWorld({ policy })
+			const path = '图形🎨/条目🌱.md'
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			const local = '圆形 🟢'
+			const remote = '方形 🟩'
+			expect(encoder.encode(local)).toHaveLength(encoder.encode(remote).length)
+			world.vault.seedFile(path, local)
+			world.remote.seedFile(absPath, remote)
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			const copy = buildConflictCopyPath(
+				path,
+				await sha256Hex(encoder.encode(local)),
+			)
+			if (policy === SyncPolicy.TwoWay) {
+				expect(world.vault.readTextDirect(path)).toBe(remote)
+				expect(world.vault.readTextDirect(copy)).toBe(local)
+				expect(await world.syncRecord.getRecord(path)).toMatchObject({
+					contentHash: await sha256Base64(encoder.encode(remote)),
+				})
+				await assertRecordsHonest(world)
+			} else {
+				expect(world.vault.readTextDirect(path)).toBe(local)
+				expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+				expect(world.userMutations()).toEqual([])
+				expect(world.remote.mutatingOps).toEqual([])
+			}
+			expect(world.remote.readBytesDirect(absPath)).toEqual(
+				encoder.encode(remote),
+			)
+		},
+	)
+
+	it.each(['"opaque-validator"', undefined])(
+		'does not prove first-bind equality through an enterprise validator: %s',
+		async (etag) => {
+			const world = createSyncWorld({
+				policy: SyncPolicy.ReceiveOnly,
+				enterpriseBaseUrl: 'https://enterprise.sim.test',
+			})
+			const path = 'opaque 🌱.md'
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			world.vault.seedFile(path, '相同内容 🌱')
+			world.remote.seedFile(absPath, '相同内容 🌱')
+			const node = world.remote.nodes.get(absPath)
+			if (node?.kind !== 'file') throw new Error('missing remote fixture')
+			node.etag = etag ?? ''
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+			expect(world.userMutations()).toEqual([])
+			expect(world.remote.mutatingOps).toEqual([])
+		},
+	)
+
+	it.each(['', 'https://enterprise.sim.test'])(
+		'reestablishes genuine legacy equality and safely uses MOVE at endpoint %s',
+		async (enterpriseBaseUrl) => {
+			const world = createSyncWorld({ enterpriseBaseUrl })
+			const path = '旧稿🌿.bin'
+			const moved = '新稿📘.bin'
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			const text = '真实内容 📘'
+			world.vault.seedFile(path, text)
+			world.remote.seedFile(absPath, text)
+			const node = world.remote.nodes.get(absPath)
+			if (node?.kind !== 'file') throw new Error('expected fixture file')
+			// Explicitly cover the standard quoted wire form, including conditional MOVE verification.
+			node.etag = `"${node.etag}"`
+			const local = await statVaultItem(world.vault.vault, path)
+			const remote = await statRemotePath(world.settings, 'sim-token', absPath)
+			if (!local || remote.status !== 'ok')
+				throw new Error('expected fixture stats')
+			const namespace = objectHash({
+				vaultName: world.vault.vault.getName(),
+				remoteBaseDir: REMOTE_BASE_DIR,
+			})
+			await legacySyncRecordKV.set(
+				namespace,
+				new Map<string, unknown>([
+					[
+						path,
+						{
+							local,
+							remote: { ...remote.stat, path },
+						},
+					],
+				]),
+			)
+			try {
+				world.remote.clearOps()
+				expect(await runSync(world)).toMatchObject({
+					completed: true,
+					failedCount: 0,
+				})
+				expect(world.remote.ops.some((op) => op.path === absPath)).toBe(false)
+				expect(await world.syncRecord.getRecord(path)).toMatchObject({
+					contentHash: await sha256Base64(encoder.encode(text)),
+					remote: { etag: node.etag },
+				})
+				world.clock.advance(2_000)
+				world.vault.moveDirect(path, moved)
+				world.remote.clearOps()
+				expect(await runSync(world)).toMatchObject({
+					completed: true,
+					failedCount: 0,
+				})
+				expect(world.remote.mutatingOps).toEqual([
+					expect.objectContaining({
+						op: 'move',
+						path: absPath,
+						dest: `${REMOTE_BASE_DIR}${moved}`,
+					}),
+				])
+				expect(world.vault.readTextDirect(moved)).toBe(text)
+				await assertRecordsHonest(world)
+			} finally {
+				await legacySyncRecordKV.unset(namespace)
+			}
+		},
+	)
+
+	it('witnesses the hash of equally empty files without opening a local or remote body', async () => {
+		const world = createSyncWorld()
+		const path = '空 🌱.bin'
+		const absPath = `${REMOTE_BASE_DIR}${path}`
+		world.vault.seedFile(path, '')
+		world.remote.seedFile(absPath, '')
+		expect(await runSync(world)).toMatchObject({
+			completed: true,
+			failedCount: 0,
+		})
+		expect(world.remote.ops.some((op) => op.path === absPath)).toBe(false)
+		expect(world.vault.resourceReads.some((op) => op.path === path)).toBe(false)
+		expect(await world.syncRecord.getRecord(path)).toMatchObject({
+			contentHash: await sha256Base64(encoder.encode('')),
+		})
 	})
+
+	it.each([SyncPolicy.TwoWay, SyncPolicy.SendOnly, SyncPolicy.ReceiveOnly])(
+		'%s skips oversized files before equality hashing and never records them',
+		async (policy) => {
+			const world = createSyncWorld({ policy })
+			world.settings.skipLargeFiles = { maxSize: '1KB' }
+			const largeData = 'A'.repeat(2048)
+			const otherData = 'B'.repeat(2048)
+			const equalPath = '大附件/相同🌱.bin'
+			const divergentPath = '大附件/不同📘.bin'
+			world.vault.seedFile(equalPath, largeData)
+			world.remote.seedFile(`${REMOTE_BASE_DIR}${equalPath}`, largeData)
+			world.vault.seedFile(divergentPath, largeData)
+			world.remote.seedFile(`${REMOTE_BASE_DIR}${divergentPath}`, otherData)
+			world.remote.clearOps()
+
+			for (let run = 0; run < 2; run++) {
+				expect(await runSync(world)).toMatchObject({
+					completed: true,
+					ranTasks: true,
+					failedCount: 0,
+				})
+				expect(world.userMutations()).toEqual([])
+				expect(world.remote.mutatingOps).toEqual([])
+				expect(
+					world.vault.resourceReads.filter(
+						(op) => op.path === equalPath || op.path === divergentPath,
+					),
+				).toEqual([])
+				expect(await world.syncRecord.getRecord(equalPath)).toBeUndefined()
+				expect(await world.syncRecord.getRecord(divergentPath)).toBeUndefined()
+			}
+			expect(world.vault.readTextDirect(equalPath)).toBe(largeData)
+			expect(world.vault.readTextDirect(divergentPath)).toBe(largeData)
+			expect(
+				world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${equalPath}`),
+			).toEqual(encoder.encode(largeData))
+			expect(
+				world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${divergentPath}`),
+			).toEqual(encoder.encode(otherData))
+		},
+	)
+
+	it.each([SyncPolicy.TwoWay, SyncPolicy.SendOnly])(
+		'%s rejects invalid filenames before equality hashing and never records them',
+		async (policy) => {
+			const world = createSyncWorld({ policy })
+			const path = '非法:名称.md'
+			const text = '相同内容 🌱'
+			world.vault.seedFile(path, text)
+			world.remote.seedFile(`${REMOTE_BASE_DIR}${path}`, text)
+			world.remote.clearOps()
+
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				ranTasks: true,
+				failedCount: 1,
+			})
+			expect(world.userMutations()).toEqual([])
+			expect(world.remote.mutatingOps).toEqual([])
+			expect(
+				world.vault.resourceReads.filter((op) => op.path === path),
+			).toEqual([])
+			expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+		},
+	)
+
+	it('probes only conflict metadata and keeps both versions when no strong ETag can be obtained', async () => {
+		const world = createSyncWorld({
+			enterpriseBaseUrl: 'https://enterprise.sim.test',
+		})
+		const path = '待核对🌱.bin'
+		const absPath = `${REMOTE_BASE_DIR}${path}`
+		world.vault.seedFile(path, '甲花 🌱')
+		world.remote.seedFile(absPath, '乙花 🌱')
+		const node = world.remote.nodes.get(absPath)
+		if (node?.kind !== 'file') throw new Error('expected fixture file')
+		node.etag = ''
+		expect(await runSync(world)).toMatchObject({
+			completed: true,
+			failedCount: 0,
+		})
+		expect(
+			world.remote.ops.some((op) => op.op === 'get' || op.op === 'rangeGet'),
+		).toBe(false)
+		expect(world.remote.mutatingOps).toEqual([])
+		expect(world.userMutations()).toEqual([])
+		expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+	})
+
+	it.each([true, false])(
+		'probes iOS ranges on an excluded small file before streaming vault data (supports range: %s)',
+		async (supported) => {
+			const original = Platform.isIosApp
+			Object.assign(Platform, { isIosApp: true })
+			try {
+				const world = createSyncWorld()
+				world.vault.ignoreResourceRange = !supported
+				const path = '大文件🔍.bin'
+				const data = '相同内容 🌿'.repeat(140000)
+				world.vault.seedFile(path, data)
+				world.remote.seedFile(`${REMOTE_BASE_DIR}${path}`, data)
+				expect(await runSync(world)).toMatchObject({
+					completed: true,
+					failedCount: 0,
+				})
+				const reads = world.vault.resourceReads
+				expect(reads[0]).toMatchObject({
+					path: expect.stringContaining('/staging/hash-range-'),
+					range: 'bytes=1-2',
+				})
+				const fileReads = reads.filter((op) => op.path === path)
+				if (supported) {
+					expect(fileReads.map(({ range }) => range)).toEqual([
+						'bytes=0-1048575',
+						'bytes=1048576-2097151',
+						`bytes=2097152-${encoder.encode(data).byteLength - 1}`,
+					])
+					expect(await world.syncRecord.getRecord(path)).toMatchObject({
+						contentHash: await sha256Base64(encoder.encode(data)),
+					})
+				} else {
+					expect(fileReads).toEqual([])
+					expect(
+						world.remote.ops.some(
+							(op) => op.op === 'get' || op.op === 'rangeGet',
+						),
+					).toBe(false)
+					expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+				}
+				expect(world.vault.nodes.has(reads[0].path)).toBe(false)
+				expect(world.userMutations()).toEqual([])
+			} finally {
+				Object.assign(Platform, { isIosApp: original })
+			}
+		},
+	)
+
+	it.each([false, true])(
+		'leaves an interrupted streaming hash unverified (cancel: %s)',
+		async (cancel) => {
+			const world = createSyncWorld()
+			const path = '流读取竞态🌱.bin'
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			const original = '初稿AAAA🌱'
+			const edited = '改稿BBBB🌱'
+			const abort = new AbortController()
+			world.vault.seedFile(path, original)
+			world.remote.seedFile(absPath, original)
+			world.vault.resourceChunkSize = 3
+			let interrupted = false
+			world.vault.onResourceChunk = (streamPath, offset) => {
+				if (streamPath !== path || offset < 3 || interrupted) return
+				interrupted = true
+				if (cancel) abort.abort()
+				else {
+					world.clock.advance(2_000)
+					world.vault.seedFile(path, edited)
+				}
+			}
+			const result = await runSync(world, { signal: abort.signal })
+			expect(result.completed).toBe(!cancel)
+			expect(interrupted).toBe(true)
+			expect(world.vault.readTextDirect(path)).toBe(cancel ? original : edited)
+			expect(decoder.decode(world.remote.readBytesDirect(absPath))).toBe(
+				original,
+			)
+			expect(
+				world.remote.ops.some((op) => op.op === 'get' || op.op === 'rangeGet'),
+			).toBe(false)
+			expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+			expect(world.remote.mutatingOps).toEqual([])
+		},
+	)
 
 	it('hard-excludes device state even when the filter explicitly includes it', async () => {
 		const world = createSyncWorld({
@@ -537,17 +885,14 @@ describe('Sync engine deterministic simulation (DST)', () => {
 				expect(remoteFiles.get(copy)).toEqual(local)
 				const copyRecord = await world.syncRecord.getRecord(copy)
 				expect(copyRecord).toBeDefined()
+				expect(copyRecord?.contentHash).toBe(await sha256Base64(local))
 				if (path.endsWith('.md')) {
+					const remoteHash = await sha256Base64(remote)
 					const baseKey = await sha256Base64(base)
-					expect(copyRecord?.conflictBase).toEqual({
-						key: baseKey,
-						originalContentHash: await sha256Base64(remote),
-					})
 					expect(
-						await (await world.storage.getBase(baseKey))?.arrayBuffer(),
-					).toEqual(base.buffer)
-				} else {
-					expect(copyRecord?.conflictBase).toBeUndefined()
+						await (await world.storage.getBase(remoteHash))?.arrayBuffer(),
+					).toEqual(remote.buffer)
+					expect(await world.storage.getBase(baseKey)).toBeNull()
 				}
 				expect(
 					world.remote.ops.filter(
@@ -1136,6 +1481,201 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		await assertRecordsHonest(world)
 	})
 
+	it.each(['get', 'put'] as const)(
+		'keeps both same-size edits after a failed %s and a fresh sync instance',
+		async (operation) => {
+			const world = createSyncWorld()
+			const path = '重启🌱/版本.md'
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			const original = '版本-AAAA🌱'
+			const draft = '版本-BBBB🌱'
+			const peer = '版本-CCCC🌱'
+
+			// Every runSync creates a new NutstoreSync and loads the persisted baseline.
+			world.vault.seedFile(path, original)
+			world.remote.seedFile(absPath, original)
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			const baseline = await world.syncRecord.getRecord(path)
+			expect(baseline?.contentHash).toBe(
+				await sha256Base64(encoder.encode(original)),
+			)
+
+			world.clock.advance(2_000)
+			if (operation === 'get') world.remote.seedFile(absPath, draft)
+			else world.vault.seedFile(path, draft)
+			world.remote.addFault({ op: operation, error: { status: 500 } })
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 1,
+			})
+			world.remote.clearFaults()
+			expect(await world.syncRecord.getRecord(path)).toEqual(baseline)
+			expect(world.vault.readTextDirect(path)).toBe(
+				operation === 'get' ? original : draft,
+			)
+			expect(world.remote.readBytesDirect(absPath)).toEqual(
+				encoder.encode(operation === 'get' ? draft : original),
+			)
+
+			world.clock.advance(2_000)
+			const localFinal = operation === 'get' ? '版本-DDDD🌱' : draft
+			if (operation === 'get') world.vault.seedFile(path, localFinal)
+			world.remote.seedFile(absPath, peer)
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			const copy = buildConflictCopyPath(
+				path,
+				await sha256Hex(encoder.encode(localFinal)),
+			)
+			expect(world.vault.readTextDirect(path)).toBe(peer)
+			expect(world.vault.readTextDirect(copy)).toBe(localFinal)
+			expect(world.remote.readBytesDirect(absPath)).toEqual(
+				encoder.encode(peer),
+			)
+			expect(world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${copy}`)).toEqual(
+				encoder.encode(localFinal),
+			)
+			await assertRecordsHonest(world)
+
+			world.remote.clearOps()
+			const localMutations = world.userMutations().length
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			expect(world.remote.mutatingOps).toEqual([])
+			expect(world.userMutations()).toHaveLength(localMutations)
+			await assertRecordsHonest(world)
+		},
+	)
+
+	it.each(['get', 'put'] as const)(
+		'keeps competing bytes after a successful but unwitnessed %s on first bind and restart',
+		async (operation) => {
+			const receiving = operation === 'get'
+			const world = createSyncWorld({
+				policy: receiving ? SyncPolicy.ReceiveOnly : SyncPolicy.SendOnly,
+			})
+			const path = '竞态🌱/版本.bin'
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			const original = '版本-AAAA🌱'
+			const concurrent = '版本-BBBB🌱'
+			const later = '版本-CCCC🌱'
+			expect(encoder.encode(concurrent)).toHaveLength(
+				encoder.encode(original).byteLength,
+			)
+			expect(encoder.encode(later)).toHaveLength(
+				encoder.encode(original).byteLength,
+			)
+			if (receiving) world.remote.seedFile(absPath, original)
+			else world.vault.seedFile(path, original)
+			expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+
+			let raced = false
+			const unsubscribe = receiving
+				? onLocalPathChanged((writtenPath) => {
+						if (raced || writtenPath !== path) return
+						expect(world.vault.readTextDirect(path)).toBe(original)
+						raced = true
+						world.vault.seedFile(path, concurrent)
+					})
+				: undefined
+			if (!receiving) {
+				world.remote.onAfterOp = (op) => {
+					if (raced || op.op !== 'put' || op.path !== absPath) return
+					expect(world.remote.readBytesDirect(absPath)).toEqual(
+						encoder.encode(original),
+					)
+					raced = true
+					world.remote.seedFile(absPath, concurrent)
+				}
+			}
+
+			// Observe the real task receipt without replacing transfer or verification.
+			const exec = receiving
+				? vi.spyOn(PullTask.prototype, 'exec')
+				: vi.spyOn(PushTask.prototype, 'exec')
+			try {
+				expect(await runSync(world)).toMatchObject({
+					completed: true,
+					ranTasks: true,
+					failedCount: 0,
+				})
+				expect(
+					await Promise.all(exec.mock.results.map(({ value }) => value)),
+				).toContainEqual({
+					success: true,
+					receipt: { kind: 'unverified' },
+				})
+				expect(raced).toBe(true)
+				expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+			} finally {
+				exec.mockRestore()
+				unsubscribe?.()
+				world.remote.onAfterOp = undefined
+			}
+
+			async function expectPreserved(local: string, remote: string) {
+				world.remote.clearOps()
+				const localMutations = world.userMutations().length
+				expect(await runSync(world)).toMatchObject({
+					completed: true,
+					failedCount: 0,
+				})
+				expect(await world.syncRecord.getRecord(path)).toBeUndefined()
+				expect(world.vault.readTextDirect(path)).toBe(local)
+				expect(world.remote.readBytesDirect(absPath)).toEqual(
+					encoder.encode(remote),
+				)
+				expect(world.userMutations()).toHaveLength(localMutations)
+				expect(world.remote.mutatingOps).toEqual([])
+				expect(
+					world.remote.ops.some(
+						(op) => op.op === 'get' || op.op === 'rangeGet',
+					),
+				).toBe(false)
+			}
+
+			// runSync reconstructs NutstoreSync: neither restart may certify a false baseline.
+			await expectPreserved(
+				receiving ? concurrent : original,
+				receiving ? original : concurrent,
+			)
+			world.clock.advance(2_000)
+			if (receiving) world.remote.seedFile(absPath, later)
+			else world.vault.seedFile(path, later)
+			const local = receiving ? concurrent : later
+			const remote = receiving ? later : concurrent
+			await expectPreserved(local, remote)
+
+			// A deliberate switch to two-way reconciles rather than losing the divergent bytes.
+			expect(await runSync(world, { policy: SyncPolicy.TwoWay })).toMatchObject(
+				{
+					completed: true,
+					failedCount: 0,
+				},
+			)
+			const copy = buildConflictCopyPath(
+				path,
+				await sha256Hex(encoder.encode(local)),
+			)
+			expect(world.vault.readTextDirect(path)).toBe(remote)
+			expect(world.vault.readTextDirect(copy)).toBe(local)
+			expect(world.remote.readBytesDirect(absPath)).toEqual(
+				encoder.encode(remote),
+			)
+			expect(world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${copy}`)).toEqual(
+				encoder.encode(local),
+			)
+			await assertRecordsHonest(world)
+		},
+	)
+
 	it('counterexample #2: treats legacy unverified baselines cautiously without ETag backfill, blind overwrite, or remote deletion', async () => {
 		const world = createSyncWorld({
 			policy: SyncPolicy.TwoWay,
@@ -1186,7 +1726,7 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			afterIdle && !afterIdle.remote.isDir ? afterIdle.remote.etag : undefined,
 		).toBeUndefined()
 
-		// 2. Local edit against unverified remote merges instead of blindly overwriting B
+		// 2. Local edit preserves both versions, with no unverified common ancestor
 		world.clock.advance(2_000)
 		world.vault.seedFile(mergePath, 'line-1-local-🌿\nshared-mid\nline-AAAA\n')
 
@@ -1196,11 +1736,15 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		const divergeRun = await runSync(world)
 		expect(divergeRun.completed).toBe(true)
 
-		expect(world.vault.readTextDirect(mergePath)).toBe(
-			'line-1-local-🌿\nshared-mid\nline-BBBB\n',
+		const editedLocal = 'line-1-local-🌿\nshared-mid\nline-AAAA\n'
+		const copy = buildConflictCopyPath(
+			mergePath,
+			await sha256Hex(encoder.encode(editedLocal)),
 		)
+		expect(world.vault.readTextDirect(mergePath)).toBe(remoteSameStatB)
+		expect(world.vault.readTextDirect(copy)).toBe(editedLocal)
 		expect(decoder.decode(world.remote.readBytesDirect(mergeAbs)!)).toBe(
-			'line-1-local-🌿\nshared-mid\nline-BBBB\n',
+			remoteSameStatB,
 		)
 		expect(world.vault.readTextDirect(protectPath)).toBe(remoteProtectB)
 		expect(decoder.decode(world.remote.readBytesDirect(protectAbs)!)).toBe(
@@ -1461,7 +2005,7 @@ describe('Sync engine deterministic simulation (DST)', () => {
 	})
 
 	it('resumes migration after a shard fails and preserves equal-size edits and pending deletions', async () => {
-		const world = createSyncWorld({ syncMode: SyncMode.LOOSE })
+		const world = createSyncWorld()
 		const edited = '修改笔记 🌱.md'
 		const removed = '移除笔记 📘.md'
 		const original = '初始 ✨'
@@ -1472,7 +2016,7 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			vaultName: world.vault.vault.getName(),
 			remoteBaseDir: REMOTE_BASE_DIR,
 		})
-		const records = new Map<string, SyncRecordModel>()
+		const records = new Map<string, unknown>()
 		for (const path of [edited, removed]) {
 			world.vault.seedFile(path, original)
 			world.remote.seedFile(`${REMOTE_BASE_DIR}${path}`, original)
@@ -2117,10 +2661,50 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		])
 	})
 
-	it('does not reuse loose equal-size records without verified content for MOVE', async () => {
+	it.each(['local', 'remote'] as const)(
+		'does not cascade %s folder deletion through an unverified legacy child',
+		async (deletedSide) => {
+			const world = createSyncWorld()
+			const directory = '旧目录📘'
+			const path = `${directory}/note.md`
+			const absDirectory = `${REMOTE_BASE_DIR}${directory}`
+			const absPath = `${REMOTE_BASE_DIR}${path}`
+			const localText = 'AAAA🌱'
+			const remoteText = 'BBBB🌱'
+			world.vault.seedFile(path, localText)
+			world.remote.seedFile(absPath, localText)
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+
+			const records = await world.syncRecord.getRecords()
+			const legacy = records.get(path)
+			if (!legacy || legacy.remote.isDir)
+				throw new Error('expected a file baseline')
+			// Model a historic "sync" where only the lengths matched.
+			legacy.remote.etag = computeContentEtag(encoder.encode(remoteText))
+			world.remote.seedFile(absPath, remoteText, legacy.remote.mtime)
+			await world.syncRecord.setRecords(records)
+			if (deletedSide === 'local') world.vault.removeDirect(directory, true)
+			else world.remote.deleteDirect(absDirectory)
+
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			const surviving = deletedSide === 'local' ? remoteText : localText
+			expect(world.vault.readTextDirect(path)).toBe(surviving)
+			expect(world.remote.readBytesDirect(absPath)).toEqual(
+				encoder.encode(surviving),
+			)
+			await assertRecordsHonest(world)
+		},
+	)
+
+	it('never moves or deletes from a legacy same-size-only baseline', async () => {
 		const world = createSyncWorld({
 			policy: SyncPolicy.TwoWay,
-			syncMode: SyncMode.LOOSE,
 		})
 		const fromPath = '笔记/原件 🌱.md'
 		const toPath = '笔记/改名 📘.md'
@@ -2131,19 +2715,36 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		)
 		world.vault.seedFile(fromPath, localContent)
 		world.remote.seedFile(`${REMOTE_BASE_DIR}${fromPath}`, remoteContent)
-		expect((await runSync(world)).completed).toBe(true)
-		const looseRecord = await world.syncRecord.getRecord(fromPath)
-		expect(looseRecord).toMatchObject({
-			contentHash: await sha256Base64(encoder.encode(localContent)),
-			remote: { etag: computeContentEtag(encoder.encode(remoteContent)) },
-		})
+		const local = await statVaultItem(world.vault.vault, fromPath)
+		const remote = await statRemotePath(
+			world.settings,
+			'sim-token',
+			`${REMOTE_BASE_DIR}${fromPath}`,
+		)
+		if (!local || local.isDir || remote.status !== 'ok' || remote.stat.isDir)
+			throw new Error('missing fixture stats')
+		// Old NoopTask could persist a hash of just the local bytes.
+		await world.syncRecord.setRecords(
+			new Map([
+				[
+					fromPath,
+					{
+						local,
+						remote: { ...remote.stat, path: fromPath },
+						contentHash: await sha256Base64(encoder.encode(localContent)),
+					},
+				],
+			]),
+		)
 
 		world.clock.advance(2_000)
 		world.vault.moveDirect(fromPath, toPath)
 		world.remote.clearOps()
 		const result = await runSync(world)
 		expect(result).toMatchObject({ completed: true, failedCount: 0 })
-		expect(world.remote.ops.some((op) => op.op === 'move')).toBe(false)
+		expect(
+			world.remote.ops.some((op) => op.op === 'move' || op.op === 'delete'),
+		).toBe(false)
 		expect(world.vault.readTextDirect(toPath)).toBe(localContent)
 		expect(
 			decoder.decode(
@@ -2152,7 +2753,8 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		).toBe(localContent)
 		expect(
 			world.remote.readBytesDirect(`${REMOTE_BASE_DIR}${fromPath}`),
-		).toBeUndefined()
+		).toEqual(encoder.encode(remoteContent))
+		expect(world.vault.readTextDirect(fromPath)).toBe(remoteContent)
 		await assertRecordsHonest(world)
 	})
 })

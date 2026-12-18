@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { parsePropfindXml } from '~/api/webdav'
 import { hasKnownFileSize } from '~/model/stat.model'
-import { SyncMode } from '~/settings'
 import { SyncLocalState } from '~/storage/sync-state'
 import { SyncRecord } from '~/storage/sync-record'
 import { buildConflictCopyPath } from '~/sync/core/conflict-copy'
-import { areLooseEqualFiles } from '~/sync/core/loose-equality'
 import ConflictResolveTask, {
 	ConflictStrategy,
 } from '~/sync/tasks/conflict-resolve.task'
@@ -188,7 +186,7 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 					mtime: clock.now() - 5000,
 					etag: 'old-etag',
 				},
-				base: { key: corruptBase },
+				contentHash: corruptBase,
 			},
 		})
 
@@ -241,19 +239,6 @@ describe('PR1 safety guards: config exclusions, strict UTF-8, and unknown PROPFI
 		expect(trueZero.sizeUnknown).toBeUndefined()
 		expect(hasKnownFileSize(trueZero)).toBe(true)
 		expect(trueZero.size).toBe(0)
-
-		const emptyLocal = {
-			path: unknownLen.path,
-			basename: unknownLen.basename,
-			isDir: false as const,
-			isDeleted: false,
-			mtime: 100,
-			size: 0,
-		}
-		expect(areLooseEqualFiles(SyncMode.LOOSE, emptyLocal, unknownLen)).toBe(
-			false,
-		)
-		expect(areLooseEqualFiles(SyncMode.LOOSE, emptyLocal, trueZero)).toBe(true)
 
 		// ConflictResolveTask must NOT short-circuit when local is 0 bytes and remote size is unknown
 		const clock = createMemoryClock()

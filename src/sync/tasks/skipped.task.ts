@@ -9,6 +9,7 @@ export enum SkipReason {
 	DeletedRemotelyButChangedLocally = 'deleted-remotely-but-changed-locally',
 	PathTypeConflict = 'path-type-conflict',
 	PathCaseConflict = 'path-case-conflict',
+	UnverifiedBaseline = 'unverified-baseline',
 }
 
 export type SkippedTaskReasonOptions =
@@ -33,6 +34,9 @@ export type SkippedTaskReasonOptions =
 	  }
 	| {
 			reason: SkipReason.DeletedRemotelyButChangedLocally
+	  }
+	| {
+			reason: SkipReason.UnverifiedBaseline
 	  }
 	| {
 			reason: SkipReason.PathTypeConflict

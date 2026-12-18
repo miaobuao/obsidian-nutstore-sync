@@ -1,11 +1,10 @@
 import type { SyncScope } from '../scope'
 import { chunk } from 'es-toolkit/compat'
-import { Platform, Vault } from 'obsidian'
+import type { Vault } from 'obsidian'
 import { emitSyncUpdateMtimeProgress } from '~/events'
 import {
-	getMaxHashBytes,
-	getRecordContentHash,
-	LARGE_HASH_SERIALIZE_BYTES,
+	isFileSyncRecordModel,
+	type FileStatModel,
 	type SyncRecordModel,
 } from '~/model/sync-record.model'
 import type { SyncRecord } from '~/storage/sync-record'
@@ -17,12 +16,14 @@ import type {
 	TaskResult,
 } from '~/sync/tasks/task.interface'
 import { shouldStoreBase } from '~/sync/core/path-classifier'
-import { computeBufferDigest } from '~/sync/utils/file-digest'
 import { AsyncMutex } from '~/utils/async-lock'
-import { hasFileMetadataChanged } from '~/sync/core/file-changes'
 import { isSub } from '~/utils/is-sub'
-import { readStableLocalBytes, statVaultItem } from '~/utils/stat-vault-item'
+import { statVaultItem } from '~/utils/stat-vault-item'
+import { hashStableLocalFile } from '~/utils/hash-local-file'
 import RemoveRemoteRecursivelyTask from '../tasks/remove-remote-recursively.task'
+
+// Hash inputs at or above this size are serialized so batch updates do not spike memory.
+const SERIALIZE_LARGE_HASH_AT_BYTES = 2 * 1024 * 1024
 
 type PreparedRecordUpdate =
 	| {
@@ -45,31 +46,26 @@ type PreparedRecordUpdate =
 			nextRecord: SyncRecordModel
 	  }
 
-async function computeFileDigest(
+async function ensureLocalMergeBase(
 	vault: Vault,
 	localPath: string,
-	expected: Extract<SyncRecordModel['local'], { isDir: false }>,
+	expected: FileStatModel,
 	largeFileHashMutex: AsyncMutex,
 	syncRecord: SyncRecord,
-): Promise<{ base?: { key: string }; contentHash?: string }> {
-	const shouldHash =
-		shouldStoreBase(localPath, vault.configDir) ||
-		expected.size <= getMaxHashBytes(Platform.isMobile)
-	if (!shouldHash) {
-		return {}
-	}
+	expectedHash: string,
+	signal?: AbortSignal,
+): Promise<void> {
 	const run = async () => {
-		const current = await statVaultItem(vault, localPath)
-		if (!current || current.isDir || hasFileMetadataChanged(current, expected))
-			return {}
-		const buffer = await readStableLocalBytes(vault, current)
-		if (!buffer) return {}
-		return await computeBufferDigest(buffer, localPath, {
-			configDir: vault.configDir,
-			storeBase: (bytes) => syncRecord.storage.storeBase(bytes),
-		})
+		const snapshot = await hashStableLocalFile(
+			vault,
+			{ ...expected, path: localPath },
+			{ signal, capture: true },
+		)
+		if (!snapshot || snapshot.contentHash !== expectedHash || !snapshot.bytes)
+			return
+		await syncRecord.storage.storeBase(snapshot.bytes)
 	}
-	return expected.size >= LARGE_HASH_SERIALIZE_BYTES
+	return expected.size >= SERIALIZE_LARGE_HASH_AT_BYTES
 		? await largeFileHashMutex.runExclusive(run)
 		: await run()
 }
@@ -102,6 +98,7 @@ export async function updateMtimeInRecord(
 	progress: UpdateMtimeProgress,
 	scope?: SyncScope,
 	isCancelled?: () => boolean,
+	signal?: AbortSignal,
 ): Promise<void> {
 	if (tasks.length === 0) {
 		return
@@ -218,45 +215,43 @@ export async function updateMtimeInRecord(
 						}
 
 						if (receipt?.kind === 'synced') {
-							const { local, remote, movedFromLocalPath } = receipt
-							const moved = movedFromLocalPath
-								? records.get(movedFromLocalPath)
-								: undefined
-							const reuseBase =
-								movedFromLocalPath &&
-								!local.isDir &&
-								shouldStoreBase(localPath, vault.configDir)
-							let base = receipt.base ?? (reuseBase ? moved?.base : undefined)
-							let contentHash =
-								getRecordContentHash(receipt) ??
-								(moved && getRecordContentHash(moved))
-
-							// A move to a mergeable path may need a new base. A later
-							// local edit must never replace the digest witnessed by MOVE.
-							if (
-								!cancelled &&
-								!local.isDir &&
-								!base &&
-								(!contentHash || reuseBase)
-							) {
-								const digest = await computeFileDigest(
-									vault,
+							const { movedFromLocalPath } = receipt
+							let nextRecord: SyncRecordModel
+							if (isFileSyncRecordModel(receipt)) {
+								const { local, remote, contentHash } = receipt
+								const shouldCaptureBase = shouldStoreBase(
 									localPath,
-									local,
-									largeFileHashMutex,
-									syncRecord,
+									vault.configDir,
 								)
-								if (!contentHash || contentHash === digest.contentHash) {
-									base = digest.base
-									contentHash = digest.contentHash
+								// A move or ETag-only equality check can still need a merge base.
+								// A later local edit cannot replace the witnessed digest.
+								if (
+									!cancelled &&
+									shouldCaptureBase &&
+									!(await syncRecord.storage.hasBase(contentHash))
+								) {
+									try {
+										await ensureLocalMergeBase(
+											vault,
+											localPath,
+											local,
+											largeFileHashMutex,
+											syncRecord,
+											contentHash,
+											signal,
+										)
+									} catch (error) {
+										// Optional snapshot I/O must not discard a witnessed receipt.
+										logger.debug(
+											'Could not store an optional local merge base',
+											localPath,
+											error,
+										)
+									}
 								}
-							}
-
-							const nextRecord: SyncRecordModel = {
-								local,
-								remote,
-								...(base ? { base } : {}),
-								...(contentHash ? { contentHash } : {}),
+								nextRecord = { local, remote, contentHash }
+							} else {
+								nextRecord = { local: receipt.local, remote: receipt.remote }
 							}
 							if (movedFromLocalPath) {
 								return {
@@ -266,15 +261,6 @@ export async function updateMtimeInRecord(
 									nextRecord,
 								}
 							}
-							const previous = records.get(localPath)
-							const conflictBase =
-								receipt.conflictBase ??
-								(previous &&
-								contentHash &&
-								contentHash === getRecordContentHash(previous)
-									? previous.conflictBase
-									: undefined)
-							if (conflictBase) nextRecord.conflictBase = conflictBase
 							return { kind: 'set', localPath, nextRecord }
 						}
 

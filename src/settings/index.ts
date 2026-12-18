@@ -42,11 +42,6 @@ import { SETTINGS_TABS, SettingsTabKey } from './tabs'
 import PluginRuntimeInfoSettings from './troubleshooting/plugin-runtime-info'
 import TroubleshootingSettings from './troubleshooting/settings'
 
-export enum SyncMode {
-	STRICT = 'strict',
-	LOOSE = 'loose',
-}
-
 export enum ChatboxLocation {
 	Sidebar = 'sidebar',
 	Editor = 'editor',
@@ -148,7 +143,6 @@ export interface NutstoreSettings extends NutstoreCredentials {
 	loginMode: 'manual' | 'sso'
 	confirmBeforeSync: boolean
 	confirmBeforeDeleteInAutoSync: boolean
-	syncMode: SyncMode
 	filterRules: { rules: GlobFilterRule[] }
 	skipLargeFiles: {
 		maxSize: string
@@ -227,7 +221,6 @@ export const DEFAULT_SETTINGS: NutstoreSettings = {
 	loginMode: 'sso',
 	confirmBeforeSync: true,
 	confirmBeforeDeleteInAutoSync: true,
-	syncMode: SyncMode.LOOSE,
 	filterRules: { rules: DEFAULT_FILTER_RULES },
 	skipLargeFiles: {
 		maxSize: '30 MB',

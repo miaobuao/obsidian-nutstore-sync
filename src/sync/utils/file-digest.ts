@@ -1,12 +1,11 @@
-import { Platform } from 'obsidian'
-import { getMaxHashBytes } from '~/model/sync-record.model'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { fromUint8Array } from 'js-base64'
 import { shouldStoreBase } from '~/sync/core/path-classifier'
 import type { BaseTask } from '~/sync/tasks/task.interface'
-import { sha256Base64 } from '~/utils/sha256'
 
 /**
- * Computes the persisted `contentHash` (and conflict-merge `base` blob for
- * mergeable paths identified by `classifyPath`) directly from already-transferred file bytes.
+ * Computes the persisted `contentHash` directly from already-transferred file
+ * bytes and stores the merge-base blob for mergeable paths identified by `classifyPath`.
  */
 export async function computeBufferDigest(
 	buffer: ArrayBuffer,
@@ -15,13 +14,21 @@ export async function computeBufferDigest(
 		configDir?: string
 		storeBase: (bytes: ArrayBuffer) => Promise<string>
 	},
-): Promise<{ base?: { key: string }; contentHash?: string }> {
+): Promise<{ contentHash: string }> {
 	if (shouldStoreBase(localPath, options.configDir)) {
-		const key = await options.storeBase(buffer)
-		return { base: { key }, contentHash: key }
+		return { contentHash: await options.storeBase(buffer) }
 	}
-	if (buffer.byteLength > getMaxHashBytes(Platform.isMobile)) return {}
-	return { contentHash: await sha256Base64(buffer) }
+	const hasher = sha256.create()
+	const bytes = new Uint8Array(buffer)
+	const step = 1024 * 1024
+	try {
+		for (let offset = 0; offset < bytes.length; offset += step) {
+			hasher.update(bytes.subarray(offset, offset + step))
+		}
+		return { contentHash: fromUint8Array(hasher.digest(), false) }
+	} finally {
+		hasher.destroy()
+	}
 }
 
 export function computeTaskDigest(task: BaseTask, bytes: ArrayBuffer) {

@@ -26,7 +26,7 @@ function createWorld() {
 	return { clock, vault, remote }
 }
 
-function seedRename(
+async function seedRename(
 	world: ReturnType<typeof createWorld>,
 	expectedRemoteEtag: string,
 ) {
@@ -43,6 +43,7 @@ function seedRename(
 		fromLocalPath: FROM_PATH,
 		fromRemotePath: FROM_PATH,
 		expectedRemoteEtag,
+		expectedContentHash: await sha256Base64(encoder.encode(CONTENT)),
 	})
 	world.remote.clearOps()
 	return task
@@ -56,7 +57,7 @@ const readRemote = (world: ReturnType<typeof createWorld>, path: string) => {
 describe('MoveRemoteTask source drift gate', () => {
 	it('refuses to move a source whose ETag drifted since planning and touches neither side', async () => {
 		const world = createWorld()
-		const task = seedRename(world, 'etag-observed-during-planning')
+		const task = await seedRename(world, 'etag-observed-during-planning')
 
 		const result = await task.exec()
 
@@ -80,7 +81,7 @@ describe('MoveRemoteTask source drift gate', () => {
 		const expectedEtag = computeContentEtag(encoder.encode(CONTENT))
 
 		const missingWorld = createWorld()
-		const missingTask = seedRename(missingWorld, expectedEtag)
+		const missingTask = await seedRename(missingWorld, expectedEtag)
 		missingWorld.remote.deleteDirect(`${REMOTE_BASE_DIR}/${FROM_PATH}`)
 		const missingResult = await missingTask.exec()
 
@@ -93,7 +94,7 @@ describe('MoveRemoteTask source drift gate', () => {
 		expect(missingWorld.remote.ops.some((op) => op.op === 'move')).toBe(false)
 
 		const dirWorld = createWorld()
-		const dirTask = seedRename(dirWorld, expectedEtag)
+		const dirTask = await seedRename(dirWorld, expectedEtag)
 		dirWorld.remote.deleteDirect(`${REMOTE_BASE_DIR}/${FROM_PATH}`)
 		dirWorld.remote.seedDir(`${REMOTE_BASE_DIR}/${FROM_PATH}`)
 		const dirResult = await dirTask.exec()
@@ -108,7 +109,10 @@ describe('MoveRemoteTask source drift gate', () => {
 
 	it('propagates transient 503 errors from pre-MOVE stat instead of masking them as drift', async () => {
 		const world = createWorld()
-		const task = seedRename(world, computeContentEtag(encoder.encode(CONTENT)))
+		const task = await seedRename(
+			world,
+			computeContentEtag(encoder.encode(CONTENT)),
+		)
 		world.remote.addFault({
 			op: 'propfind',
 			error: { status: 503, message: 'Service Unavailable' },
@@ -128,7 +132,7 @@ describe('MoveRemoteTask source drift gate', () => {
 	it('moves the planned version and records the witnessed destination ETag', async () => {
 		const world = createWorld()
 		const expectedEtag = computeContentEtag(encoder.encode(CONTENT))
-		const task = seedRename(world, expectedEtag)
+		const task = await seedRename(world, expectedEtag)
 
 		const result = await task.exec()
 
@@ -147,7 +151,10 @@ describe('MoveRemoteTask source drift gate', () => {
 
 	it('fails with 409 without overwriting when the destination appeared on the remote', async () => {
 		const world = createWorld()
-		const task = seedRename(world, computeContentEtag(encoder.encode(CONTENT)))
+		const task = await seedRename(
+			world,
+			computeContentEtag(encoder.encode(CONTENT)),
+		)
 		const concurrent = '其他设备 concurrent bytes ✨'
 		world.remote.seedFile(`${REMOTE_BASE_DIR}/${TO_PATH}`, concurrent)
 
@@ -192,7 +199,7 @@ describe('MoveRemoteTask source drift gate', () => {
 						record: {
 							local,
 							remote: { ...local, etag: recorded },
-							base: { key: digest },
+							contentHash: digest,
 						},
 					},
 				],

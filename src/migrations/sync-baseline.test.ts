@@ -46,7 +46,6 @@ function fileRecord(
 			size,
 			etag,
 		},
-		base: { key: baseKey },
 		contentHash: baseKey,
 	}
 }
@@ -92,14 +91,13 @@ describe('sync-baseline legacy migration', () => {
 				size: contentBytes.byteLength,
 				etag: 'etag-1',
 			},
-			base: { key: baseKey },
 			contentHash: baseKey,
 		}
 		const malformedRecord = {
 			local: { path: 123, isDir: false, isDeleted: false },
 			remote: validRecord.remote,
 		} as unknown as SyncRecordModel
-		const recordWithBadBase: SyncRecordModel = {
+		const recordWithBadBase = {
 			local: {
 				path: '损坏 基线 🌿.md',
 				basename: '损坏 基线 🌿.md',
@@ -119,12 +117,32 @@ describe('sync-baseline legacy migration', () => {
 			},
 			base: { key: badDigest },
 		}
+		const unhashedBinaryRecord = {
+			local: {
+				path: '未哈希图片 🖼️.png',
+				basename: '未哈希图片 🖼️.png',
+				isDir: false,
+				isDeleted: false,
+				mtime: 300,
+				size: 16,
+			},
+			remote: {
+				path: '未哈希图片 🖼️.png',
+				basename: '未哈希图片 🖼️.png',
+				isDir: false,
+				isDeleted: false,
+				mtime: 300,
+				size: 16,
+				etag: 'etag-bin',
+			},
+		}
 		await legacySyncRecordKV.set(
 			namespace,
-			new Map<string, SyncRecordModel>([
+			new Map<string, unknown>([
 				[validPath, validRecord],
 				['非法记录.md', malformedRecord],
 				['损坏 基线 🌿.md', recordWithBadBase],
+				['未哈希图片 🖼️.png', unhashedBinaryRecord],
 			]),
 		)
 
@@ -150,13 +168,11 @@ describe('sync-baseline legacy migration', () => {
 
 		const { records } = await target.baseline.read()
 		const migrated = records.get(validPath)
-		expect(migrated?.base?.key).toBe(baseKey)
 		expect(migrated?.contentHash).toBe(baseKey)
-		const migratedSanitized = records.get('损坏 基线 🌿.md')
-		expect(migratedSanitized).toBeDefined()
-		expect(migratedSanitized?.base).toBeUndefined()
+		expect(records.get('损坏 基线 🌿.md')).toBeUndefined()
 		expect(records.get('非法记录.md')).toBeUndefined()
 
+		expect(records.get('未哈希图片 🖼️.png')).toBeUndefined()
 		const storedBase = await target.getBase(baseKey)
 		expect(storedBase).not.toBeNull()
 		expect(new TextDecoder().decode(await storedBase!.arrayBuffer())).toBe(
@@ -339,7 +355,7 @@ describe('sync-baseline legacy migration', () => {
 					remoteBaseDir,
 				),
 			)
-			expect((await retryRun.getRecords()).get(recordPath)?.base?.key).toBe(
+			expect((await retryRun.getRecords()).get(recordPath)?.contentHash).toBe(
 				baseKey,
 			)
 			expect(await mem.vault.adapter.exists(markerPath)).toBe(true)
@@ -426,7 +442,7 @@ describe('sync-baseline legacy migration', () => {
 		const baseKey = await digestOf(contentText)
 		const conflictKey = await digestOf('冲突基底 Conflict 🧩')
 		const recordPath = '快照 目录 🌿/示例 🧩.md'
-		const legacyTextRecord: SyncRecordModel = {
+		const legacyTextRecord = {
 			local: {
 				path: recordPath,
 				basename: '示例 🧩.md',
@@ -446,13 +462,13 @@ describe('sync-baseline legacy migration', () => {
 			},
 			base: { key: baseKey },
 			conflictBase: {
-				key: conflictKey,
-				originalContentHash: baseKey,
+				ancestorHash: conflictKey,
+				originalHash: baseKey,
 			},
 		}
 		await legacySyncRecordKV.set(
 			namespace,
-			new Map([[recordPath, legacyTextRecord]]),
+			new Map<string, unknown>([[recordPath, legacyTextRecord]]),
 		)
 		const target = new SyncLocalState(
 			mem.app,
@@ -479,8 +495,7 @@ describe('sync-baseline legacy migration', () => {
 			expect(migrated).toBeDefined()
 			expect(migrated?.remote).toMatchObject({ etag: 'etag-2' })
 			expect(migrated?.contentHash).toBe(baseKey)
-			expect(migrated?.base).toBeUndefined()
-			expect(migrated?.conflictBase).toBeUndefined()
+			expect(Object.hasOwn(migrated!, 'conflictBase')).toBe(false)
 			expect(await mem.vault.adapter.exists(markerPath)).toBe(true)
 		} finally {
 			readSpy.mockRestore()

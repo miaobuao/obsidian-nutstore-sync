@@ -3,7 +3,6 @@ import type { FileManager, Vault } from 'obsidian'
 import type { WebDAVClient } from 'webdav'
 import type { StatModel } from '~/model/stat.model'
 import type { SyncRecord } from '~/storage/sync-record'
-import { SyncMode } from '~/settings'
 import { ConflictStrategy } from '../tasks/conflict-resolve.task'
 import PullTask from '../tasks/pull.task'
 import RemoveLocalTask from '../tasks/remove-local.task'
@@ -20,9 +19,7 @@ import type {
 import { optimizeTasksForExecution } from '../utils/optimize-tasks'
 import { getPathCollisionKey } from './path-collisions'
 
-vi.mock('~/settings', () => ({
-	SyncMode: { LOOSE: 'loose', STRICT: 'strict' },
-}))
+vi.mock('~/settings', () => ({}))
 vi.mock('../decision/base.decider', () => ({ default: class {} }))
 
 function fileStat(
@@ -46,7 +43,10 @@ function fileStat(
 	}
 }
 
-function dirStat(path: string, mtime = 100): Extract<StatModel, { isDir: true }> {
+function dirStat(
+	path: string,
+	mtime = 100,
+): Extract<StatModel, { isDir: true }> {
 	return {
 		path,
 		basename: path.split('/').pop() ?? path,
@@ -55,6 +55,8 @@ function dirStat(path: string, mtime = 100): Extract<StatModel, { isDir: true }>
 		mtime,
 	}
 }
+
+const TEST_DIGEST = `${'A'.repeat(43)}=`
 
 function createDecisionInput(params: {
 	local: Array<StatModel | { stat: StatModel; ignored: boolean }>
@@ -107,7 +109,6 @@ function createDecisionInput(params: {
 			skipLargeFiles: { maxSize: params.maxSize ?? '' },
 			mobileAppDownloadFileChunkSize: '',
 			conflictStrategy: ConflictStrategy.NoConflictMerge,
-			syncMode: SyncMode.LOOSE,
 			configDir: '.obsidian',
 		},
 		localStats: params.local.map((entry) =>
@@ -118,8 +119,6 @@ function createDecisionInput(params: {
 		),
 		syncRecords: params.records ?? new Map(),
 		remoteBaseDir: '/sync',
-		getBaseContent: vi.fn(async () => null),
-		compareFileContent: vi.fn(async () => false),
 		getLocalContentHash: vi.fn(async () => null),
 		taskFactory,
 	}
@@ -189,16 +188,19 @@ describe('path collision isolation across deciders', () => {
 			remote: [dirStat('文档-📄')],
 		})
 		await sendOnlyDecider(sendOverride.input, { overrideChanges: true })
-		expect(sendOverride.taskFactory.createRemoveRemoteTask).toHaveBeenCalledWith(
-			expect.objectContaining({ localPath: '文档-📄' }),
-		)
+		expect(
+			sendOverride.taskFactory.createRemoveRemoteTask,
+		).toHaveBeenCalledWith(expect.objectContaining({ localPath: '文档-📄' }))
 		expect(sendOverride.taskFactory.createPushTask).toHaveBeenCalledWith(
 			expect.objectContaining({ localPath: '文档-📄' }),
 		)
 
 		const receiveFixture = createDecisionInput({
 			local: [dirStat('目录-📁')],
-			remote: [fileStat('目录-📁', { etag: 'e1' }), fileStat('云端.md', { etag: 'e2' })],
+			remote: [
+				fileStat('目录-📁', { etag: 'e1' }),
+				fileStat('云端.md', { etag: 'e2' }),
+			],
 		})
 		await expect(
 			receiveOnlyDecider(receiveFixture.input, { revertLocalChanges: false }),
@@ -304,7 +306,14 @@ describe('path collision isolation across deciders', () => {
 			etag: 'etag-v1',
 		})
 		const recordMap = new Map<string, SyncRecordItem>([
-			['笔记/draft-🌿.md', { local: recordedOld, remote: recordedOld }],
+			[
+				'笔记/draft-🌿.md',
+				{
+					local: recordedOld,
+					remote: recordedOld,
+					contentHash: TEST_DIGEST,
+				},
+			],
 		])
 
 		const remoteRename = createDecisionInput({
@@ -315,7 +324,9 @@ describe('path collision isolation across deciders', () => {
 			records: recordMap,
 		})
 		await twoWayDecider(remoteRename.input)
-		expect(remoteRename.taskFactory.createRemoveLocalTask).not.toHaveBeenCalled()
+		expect(
+			remoteRename.taskFactory.createRemoveLocalTask,
+		).not.toHaveBeenCalled()
 		expect(remoteRename.taskFactory.createPullTask).not.toHaveBeenCalled()
 		expect(remoteRename.taskFactory.createPushTask).not.toHaveBeenCalled()
 		expect(remoteRename.taskFactory.createSkippedTask).toHaveBeenCalledWith(
@@ -474,7 +485,9 @@ describe('path collision isolation across deciders', () => {
 		expect(
 			sendReplaceUnknown.taskFactory.createMkdirRemoteTask,
 		).not.toHaveBeenCalled()
-		expect(sendReplaceUnknown.taskFactory.createSkippedTask).toHaveBeenCalledWith(
+		expect(
+			sendReplaceUnknown.taskFactory.createSkippedTask,
+		).toHaveBeenCalledWith(
 			expect.objectContaining({
 				localPath: '容器-📦',
 				reason: SkipReason.FileTooLarge,
@@ -490,11 +503,15 @@ describe('path collision isolation across deciders', () => {
 			size: 4096,
 			etag: 'e-big',
 		})
-		const childRec: SyncRecordItem = { local: bigChild, remote: bigChild }
+		const childRec: SyncRecordItem = {
+			local: bigChild,
+			remote: bigChild,
+			contentHash: TEST_DIGEST,
+		}
 		const twoWayDeleteDir = createDecisionInput({
 			local: [],
 			remote: [dirStat('大文件目录-📦'), bigChild],
-			records: new Map([
+			records: new Map<string, SyncRecordItem>([
 				['大文件目录-📦', folderRec],
 				['大文件目录-📦/超大-📦.bin', childRec],
 			]),
@@ -513,7 +530,10 @@ describe('path collision isolation across deciders', () => {
 
 		// Rejected ReceiveOnly revert replacement must not delete small children beneath the kept folder.
 		const revertBlocked = createDecisionInput({
-			local: [dirStat('容器-📦'), fileStat('容器-📦/小笔记-🌱.md', { size: 16 })],
+			local: [
+				dirStat('容器-📦'),
+				fileStat('容器-📦/小笔记-🌱.md', { size: 16 }),
+			],
 			remote: [
 				fileStat('容器-📦', { size: 0, sizeUnknown: true, etag: 'e-unk' }),
 			],

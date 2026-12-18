@@ -1,7 +1,6 @@
 import { FsWalkResult } from '~/fs/fs.interface'
 import { StatModel } from '~/model/stat.model'
 import type { SyncRecordModel } from '~/model/sync-record.model'
-import { SyncMode } from '~/settings'
 import type { SyncLogger } from '~/sync/log'
 import { ConflictStrategy } from '../tasks/conflict-resolve.task'
 import { SkippedTaskReasonOptions } from '../tasks/skipped.task'
@@ -11,7 +10,6 @@ export interface SyncDecisionSettings {
 	skipLargeFiles: { maxSize: string }
 	mobileAppDownloadFileChunkSize: string
 	conflictStrategy: ConflictStrategy
-	syncMode: SyncMode
 	configDir: string
 }
 
@@ -32,6 +30,8 @@ export interface MoveRemoteTaskOptionsInput extends TaskOptions {
 	expectedLocalStat?: Extract<StatModel, { isDir: false }>
 	/** Verbatim remote source ETag observed during planning; gates the MOVE. */
 	expectedRemoteEtag: string
+	/** Verified SHA-256 content digest of the moved file. */
+	expectedContentHash: string
 }
 
 export interface ConflictTaskOptions extends TaskOptions {
@@ -57,6 +57,8 @@ export interface PushTaskOptions extends TaskOptions {
 export interface NoopTaskOptions extends TaskOptions {
 	localStat?: StatModel
 	remoteStat?: StatModel
+	/** SHA-256 of a stable file snapshot that matches the listed remote content ETag. */
+	contentHash?: string
 }
 
 export type SkippedTaskOptions = TaskOptions & SkippedTaskReasonOptions
@@ -83,14 +85,10 @@ export interface SyncDecisionInput {
 	remoteStats: FsWalkResult[]
 	syncRecords: Map<string, SyncRecordItem>
 	remoteBaseDir: string
-	getBaseContent: (key: string) => Promise<ArrayBuffer | null>
-	compareFileContent: (
-		filePath: string,
-		baseContent: ArrayBuffer,
-	) => Promise<boolean>
 	getLocalContentHash: (
 		filePath: string,
 		size: number,
+		expectedMtime?: number,
 	) => Promise<string | null>
 	taskFactory: TaskFactory
 }

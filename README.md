@@ -29,7 +29,7 @@ Nutstore Sync 是面向坚果云用户的 Obsidian 同步插件，支持桌面�
 
 - **同步方向由你决定**：五种同步策略覆盖多设备同步、单向备份和镜像场景。
 - **重要操作看得见**：可在同步前审阅待执行操作，并为自动删除单独保留确认步骤。
-- **大型 Vault 也能灵活配置**：支持增量同步、宽松或严格扫描、路径过滤和大文件跳过。
+- **大型 Vault 也能灵活配置**：支持增量同步、路径过滤和大文件跳过。
 - **可扩展的 AI 助手**：在 Obsidian 中使用内置工具、Skills、MCP 和可配置子 Agent，并在重要修改前保留确认。
 
 ### 🚀 快速开始
@@ -56,7 +56,7 @@ Nutstore Sync 是面向坚果云用户的 Obsidian 同步插件，支持桌面�
 你还可以进一步控制同步行为：
 
 - **增量同步**：建立同步记录后，只处理发生变化的内容；首次扫描可能需要更长时间。
-- **宽松与严格模式**：宽松模式优先大型 Vault 的扫描速度；严格模式更适合首次接入已有远程目录或优先准确性的场景。
+- **内容校验**：首次遇到同路径文件时，只有验证内容相同才会跳过，不再只比大小。
 - **自动同步**：按需启用实时同步、启动后同步或定时同步。
 - **过滤规则**：使用 Gitignore-style 路径规则排除或强制包含文件，最后一条匹配规则生效。
 - **Obsidian 配置目录**：可以不同步、只同步书签，或同步大部分配置文件。
@@ -120,7 +120,7 @@ Agent 可修改的插件设置采用白名单，不包含坚果云登录凭据�
 - 首次同步需要扫描两端内容，文件较多时会花费更长时间。
 - “仅发送（覆盖云端）”可能删除云端独有文件；“仅接收（还原本地）”可能删除本地独有文件。
 - 被过滤或超过大小限制的文件不会同步，因此两端可能有意保持不同。
-- 如果两端已经存在大量同名文件，建议先备份并使用严格模式完成首次同步。
+- 如果两端已经存在大量同名文件，建议先备份并检查首次同步中的冲突。
 - 本插件不是 Obsidian 官方同步服务。遇到问题时可以查看同步日志并通过 [GitHub Issues](https://github.com/nutstore/obsidian-nutstore-sync/issues) 反馈。
 
 ---
@@ -133,7 +133,7 @@ Nutstore Sync is an Obsidian plugin for syncing a vault with Nutstore on desktop
 
 - **You control the direction**: Five sync policies cover everyday multi-device use, one-way backup, and mirror workflows.
 - **Important operations stay visible**: Review planned operations before syncing and keep a separate confirmation step for automatic deletions.
-- **Flexible for large vaults**: Use incremental sync, loose or strict scanning, path filters, and large-file limits.
+- **Flexible for large vaults**: Use incremental sync, path filters, and large-file limits.
 - **An extensible AI assistant**: Use built-in tools, Skills, MCP, and configurable subagents inside Obsidian while keeping approval in the loop for important changes.
 
 ### 🚀 Quick Start
@@ -160,7 +160,7 @@ Nutstore Sync is an Obsidian plugin for syncing a vault with Nutstore on desktop
 Additional controls include:
 
 - **Incremental sync** after sync history has been established; the first scan may take longer.
-- **Loose and strict modes** to prioritize scanning speed or accuracy when matching existing paths.
+- **Content verification** for matching paths; two files are not treated as identical solely because their sizes match.
 - **Automatic sync** through real-time events, startup delay, or a recurring interval.
 - **Gitignore-style filters** with ordered include and exclude rules.
 - **Obsidian configuration sync** for no config files, bookmarks only, or most configuration files.
@@ -226,5 +226,5 @@ Plugin settings available to the Agent are allowlisted and do not include Nutsto
 - The first sync scans both sides and may take longer for large vaults.
 - **Send only (override cloud)** may delete cloud-only files; **Receive only (revert local)** may delete local-only files.
 - Filtered files and files above the size limit remain unsynced, so the two sides may intentionally differ.
-- If both sides already contain many files with matching paths, back up first and use strict mode for the initial sync.
+- If both sides already contain many files with matching paths, back up first and review any conflicts on the initial sync.
 - This plugin is not the official Obsidian Sync service. Check the sync logs and report problems through [GitHub Issues](https://github.com/nutstore/obsidian-nutstore-sync/issues).

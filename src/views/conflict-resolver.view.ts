@@ -22,12 +22,6 @@ import { onEndSync } from '~/events/sync-end'
 import i18n from '~/i18n'
 import type NutstorePlugin from '~/index'
 import {
-	getMaxHashBytes,
-	getRecordContentHash,
-} from '~/model/sync-record.model'
-import { SyncLocalState } from '~/storage/sync-state'
-import { SyncRecord } from '~/storage/sync-record'
-import {
 	matchesConflictCopyHash,
 	parseConflictCopyPath,
 	resolveConflictCopyPath,
@@ -47,6 +41,9 @@ import { sha256Base64 } from '~/utils/sha256'
 
 export const CONFLICT_RESOLVER_VIEW_TYPE = 'nutstore-conflict-resolver'
 
+// This UI loads both snapshots in memory for preview and replacement.
+const MAX_MOBILE_CONFLICT_PREVIEW_BYTES = 20 * 1024 * 1024
+const MAX_DESKTOP_CONFLICT_PREVIEW_BYTES = 100 * 1024 * 1024
 const MARKER_SCAN_BATCH_SIZE = 15
 const VAULT_REFRESH_DEBOUNCE_MS = 250
 
@@ -843,34 +840,6 @@ export default class ConflictResolverView extends ItemView {
 		return true
 	}
 
-	private async readConflictBase(
-		copyPath: string,
-		copyDigest: string,
-		originalDigest: string,
-	): Promise<{ key: string; text: string } | undefined> {
-		try {
-			const storage = await SyncLocalState.forPlugin(this.plugin)
-			const records = new SyncRecord(storage)
-			const record = await records.getRecord(copyPath)
-			const base = record?.conflictBase
-			if (
-				!record ||
-				!base ||
-				base.originalContentHash !== originalDigest ||
-				getRecordContentHash(record) !== copyDigest
-			)
-				return
-			const blob = await storage.getBase(base.key)
-			if (!blob) return
-			const bytes = await blob.arrayBuffer()
-			if ((await sha256Base64(bytes)) !== base.key) return
-			const text = decodeStrictUtf8(bytes)
-			if (text !== null) return { key: base.key, text }
-		} catch (error) {
-			logger.warn(`Failed to read conflict base for ${copyPath}`, error)
-		}
-	}
-
 	private async loadSelectedEntry(): Promise<void> {
 		const id = this.selectedId
 		if (!id || !this.isActive()) {
@@ -969,10 +938,12 @@ export default class ConflictResolverView extends ItemView {
 
 			const copyFile = selectedCopy.file
 			const originalFile = record.originalFile
-			const maxHashBytes = getMaxHashBytes(Platform.isMobile)
+			const maxPreviewBytes = Platform.isMobile
+				? MAX_MOBILE_CONFLICT_PREVIEW_BYTES
+				: MAX_DESKTOP_CONFLICT_PREVIEW_BYTES
 			if (
-				copyFile.stat.size > maxHashBytes ||
-				(originalFile && originalFile.stat.size > maxHashBytes)
+				copyFile.stat.size > maxPreviewBytes ||
+				(originalFile && originalFile.stat.size > maxPreviewBytes)
 			) {
 				this.detail = {
 					kind: 'error',
@@ -1113,23 +1084,13 @@ export default class ConflictResolverView extends ItemView {
 					? decodeStrictUtf8(copyBytes)
 					: null
 			if (originalText !== null && copyText !== null) {
-				const base = await this.readConflictBase(
-					copySnapshot.path,
-					copyDigest,
-					originalDigest,
-				)
-				if (!isCurrentLoad()) return
-				const doc = buildConflictCopyDocument(
-					originalText,
-					copyText,
-					base?.text,
-				)
+				const doc = buildConflictCopyDocument(originalText, copyText)
 				this.detail = {
 					kind: 'text',
 					id,
 					path: record.originalPath,
 					source: 'copy',
-					draftKey: base ? `${draftKey}|${base.key}` : draftKey,
+					draftKey,
 					document: doc,
 					currentMeta,
 					copyMeta,

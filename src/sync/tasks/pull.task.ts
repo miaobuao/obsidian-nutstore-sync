@@ -1,3 +1,4 @@
+import { isStrongFileEtag } from '~/sync/core/file-equality'
 import { computeTaskDigest } from '~/sync/utils/file-digest'
 import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
 import { downloadRemoteFile } from '~/utils/chunked-download'
@@ -62,7 +63,7 @@ export default class PullTask extends BaseTask {
 			})
 			// Keep concurrent edits and leave the baseline untouched without a
 			// matching on-disk snapshot and a remote version.
-			if (!verifiedLocal || !downloaded.etag) {
+			if (!verifiedLocal || !isStrongFileEtag(downloaded.etag)) {
 				return {
 					success: true,
 					receipt: { kind: 'unverified' },

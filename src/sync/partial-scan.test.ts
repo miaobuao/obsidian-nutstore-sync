@@ -11,10 +11,10 @@ import {
 import { NutstoreFileSystem } from '~/fs/nutstore'
 import type NutstorePlugin from '~/index'
 import type { StatModel } from '~/model/stat.model'
+import type { SyncRecordModel } from '~/model/sync-record.model'
 import {
 	DEFAULT_LOCAL_SETTINGS,
 	DEFAULT_SETTINGS,
-	SyncMode,
 	SyncPolicy,
 } from '~/settings'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
@@ -22,6 +22,7 @@ import { SyncRecord } from '~/storage/sync-record'
 import { SyncLocalState } from '~/storage/sync-state'
 import { DEFAULT_NS_DAV_ENDPOINT } from '~/consts'
 import { isLocalStatePath } from '~/storage/local-state'
+import { sha256Base64 } from '~/utils/sha256'
 import { NutstoreSync, SyncStartMode } from '.'
 
 vi.mock('~/components/TaskListConfirmModal', () => ({ default: class {} }))
@@ -110,19 +111,55 @@ async function fixture(policy: SyncPolicy) {
 					isDeleted: false,
 					mtime: node.mtime ?? node.mtimeMs ?? 1000,
 				}
-	const baseline = new Map(
-		[...local.nodes.entries()].map(([path, node]) => [
-			path,
-			{
-				local: toStat(path, node),
-				remote: toStat(path, remote.nodes.get(`${REMOTE_BASE}/${path}`)!),
-			},
-		]),
+	const baseline = new Map<string, SyncRecordModel>(
+		await Promise.all(
+			[...local.nodes.entries()].map(
+				async ([path, node]): Promise<[string, SyncRecordModel]> => {
+					if (node.kind === 'file') {
+						const bytes = new Uint8Array(node.bytes)
+						return [
+							path,
+							{
+								local: toStat(path, node) as Extract<
+									StatModel,
+									{ isDir: false }
+								>,
+								remote: toStat(
+									path,
+									remote.nodes.get(`${REMOTE_BASE}/${path}`)!,
+								) as Extract<StatModel, { isDir: false }>,
+								contentHash: await sha256Base64(bytes),
+							},
+						]
+					}
+					return [
+						path,
+						{
+							local: toStat(path, node) as Extract<StatModel, { isDir: true }>,
+							remote: toStat(
+								path,
+								remote.nodes.get(`${REMOTE_BASE}/${path}`)!,
+							) as Extract<StatModel, { isDir: true }>,
+						},
+					]
+				},
+			),
+		),
 	)
-	const commonStat = toStat(common, local.nodes.get(common)!)
+	const commonNode = local.nodes.get(common)
+	const commonBytes =
+		commonNode?.kind === 'file'
+			? new Uint8Array(commonNode.bytes)
+			: new Uint8Array()
+	const commonHash = await sha256Base64(commonBytes)
+	const commonStat = toStat(common, local.nodes.get(common)!) as Extract<
+		StatModel,
+		{ isDir: false }
+	>
 	baseline.set(orphan, {
 		local: { ...commonStat, path: orphan },
 		remote: { ...commonStat, path: orphan },
+		contentHash: commonHash,
 	})
 
 	local.seedFile(localOnly, 'Local 本地🌿', 1000)
@@ -166,7 +203,6 @@ async function fixture(policy: SyncPolicy) {
 		settings: {
 			...structuredClone(DEFAULT_SETTINGS),
 			filterRules: { rules: [] },
-			syncMode: SyncMode.STRICT,
 			conflictStrategy: ConflictStrategy.LocalPriority,
 			skipLargeFiles: { maxSize: '' },
 			confirmBeforeSync: false,

@@ -3,7 +3,7 @@ import SelectRemoteBaseDirModal from '~/components/SelectRemoteBaseDirModal'
 import SyncPolicyModal from '~/components/SyncPolicyModal'
 import i18n from '~/i18n'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
-import { SyncMode, SyncPolicy } from '..'
+import { SyncPolicy } from '..'
 import BaseSettings from '../settings.base'
 
 /** Sync destination and rules that apply to every synchronization run. */
@@ -23,8 +23,6 @@ export default class SynchronizationSettings extends BaseSettings {
 			i18n.t('settings.confirmBeforeSync.desc'),
 			i18n.t('settings.confirmBeforeDeleteInAutoSync.name'),
 			i18n.t('settings.confirmBeforeDeleteInAutoSync.desc'),
-			i18n.t('settings.syncMode.name'),
-			i18n.t('settings.syncMode.desc'),
 		]
 	}
 
@@ -126,20 +124,6 @@ export default class SynchronizationSettings extends BaseSettings {
 
 		this.addConfirmationToggle('confirmBeforeSync')
 		this.addConfirmationToggle('confirmBeforeDeleteInAutoSync')
-
-		new Setting(this.containerEl)
-			.setName(i18n.t('settings.syncMode.name'))
-			.setDesc(i18n.t('settings.syncMode.desc'))
-			.addDropdown((dropdown) =>
-				dropdown
-					.addOption(SyncMode.STRICT, i18n.t('settings.syncMode.strict'))
-					.addOption(SyncMode.LOOSE, i18n.t('settings.syncMode.loose'))
-					.setValue(this.plugin.settings.syncMode)
-					.onChange(async (value) => {
-						this.plugin.settings.syncMode = value as SyncMode
-						await this.plugin.settingsService.saveSettings()
-					}),
-			)
 	}
 
 	private addConfirmationToggle(

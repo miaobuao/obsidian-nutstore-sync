@@ -76,6 +76,7 @@ const SKIP_REASON_KEYS = {
 	[SkipReason.DeletedRemotelyButChangedLocally]:
 		'sync.skipReason.deleted-remotely-but-changed-locally',
 	[SkipReason.PathTypeConflict]: 'sync.skipReason.path-type-conflict',
+	[SkipReason.UnverifiedBaseline]: 'sync.skipReason.unverified-baseline',
 	[SkipReason.PathCaseConflict]: 'sync.skipReason.path-case-conflict',
 } as const satisfies Record<SkipReason, string>
 

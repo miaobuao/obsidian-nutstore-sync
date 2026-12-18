@@ -47,7 +47,13 @@ type SyncedSettingsState =
 	| { version: 2; settings: SettingsData; changed: boolean }
 
 export function migrateSyncedSettings(data: SettingsData) {
-	const { syncModule, aiModule, oauthResponseText, ...settings } = data
+	const {
+		syncModule,
+		aiModule,
+		oauthResponseText,
+		syncMode: _,
+		...settings
+	} = data
 	const legacy: LegacyDeviceModules = {
 		...(syncModule !== undefined ? { syncModule } : {}),
 		...(aiModule !== undefined ? { aiModule } : {}),
@@ -94,7 +100,8 @@ export function migrateSyncedSettings(data: SettingsData) {
 	return {
 		settings: result.settings,
 		legacy,
-		changed: result.changed || 'oauthResponseText' in data,
+		changed:
+			result.changed || 'oauthResponseText' in data || 'syncMode' in data,
 		...(legacyOAuthResponseText ? { legacyOAuthResponseText } : {}),
 	}
 }

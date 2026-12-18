@@ -7,9 +7,7 @@ import ConflictResolveTask, {
 } from '../tasks/conflict-resolve.task'
 import TwoWaySyncDecider from './two-way.decider'
 
-vi.mock('~/settings', () => ({
-	SyncMode: { LOOSE: 'loose', STRICT: 'strict' },
-}))
+vi.mock('~/settings', () => ({}))
 
 describe('per-run conflict selection', () => {
 	it.each(Object.values(ConflictStrategy))(
@@ -26,7 +24,6 @@ describe('per-run conflict selection', () => {
 			}
 			const saved = {
 				conflictStrategy: ConflictStrategy.NoConflictMerge,
-				syncMode: 'strict',
 				skipLargeFiles: { maxSize: '' },
 				mobileAppDownloadFileChunkSize: '',
 			}
@@ -53,6 +50,7 @@ describe('per-run conflict selection', () => {
 							{
 								local: { ...stat, mtime: 1 },
 								remote: { ...stat, mtime: 1, etag: 'etag-v1' },
+								contentHash: `${'A'.repeat(43)}=`,
 							},
 						],
 					]),

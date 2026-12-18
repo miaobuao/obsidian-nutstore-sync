@@ -56,6 +56,7 @@ describe('optimizeTasksForExecution', () => {
 			localPath: '新位置 🌱/保留 📘.md',
 			remotePath: '/sync/新位置 🌱/保留 📘.md',
 			expectedRemoteEtag: 'etag-move',
+			expectedContentHash: `${'A'.repeat(43)}=`,
 		})
 		const pushReplacementFile = new PushTask({
 			...sharedDeps,

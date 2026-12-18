@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
-import { Blob as NodeBlob } from 'node:buffer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushMicrotasks } from '@test/harness/async-scheduler'
 import { obsidianRuntime } from '@test/obsidian-runtime'
 import { Events, TFile, TFolder, WorkspaceLeaf } from 'obsidian'
 import i18n from '~/i18n'
 import type NutstorePlugin from '~/index'
-import { SyncLocalState } from '~/storage/sync-state'
 import { DEFAULT_SETTINGS } from '~/settings'
 import { MemoryVault } from '@test/harness/memory-vault'
-import { SyncRecord } from '~/storage/sync-record'
 import { buildConflictCopyPath } from '~/sync/core/conflict-copy'
 import { emitEndSync } from '~/events/sync-end'
-import { sha256Base64, sha256Hex } from '~/utils/sha256'
+import { sha256Hex } from '~/utils/sha256'
 import ConflictResolverView, {
 	prepareConflictResolverOpen,
 } from './conflict-resolver.view'
@@ -481,11 +478,7 @@ describe('ConflictResolverView', () => {
 		await f.view.onClose()
 	})
 
-	it.each([
-		{ title: 'keeps both independent edits after one choice', matches: true },
-		{ title: 'compares two ways if the original changed', matches: false },
-	])('$title', async ({ matches }) => {
-		vi.stubGlobal('Blob', NodeBlob)
+	it('compares copy conflicts two ways and saves resolved edits', async () => {
 		const f = createViewFixture()
 		const path = '笔记/图例 🌿.md'
 		const base = '标题 🗺️\r\n索引\r\n图例 🎨\r\n正文\r\n附录 📎\r\n'
@@ -495,40 +488,22 @@ describe('ConflictResolverView', () => {
 		const copyText = base
 			.replace('图例 🎨', '本地图例 🌱')
 			.replace('附录 📎', '本地附录 🧾')
-		f.seedFile(
-			path,
-			matches ? current : current.replace('云端标题 📘', '更新标题 📝'),
-		)
+		f.seedFile(path, current)
 		const copy = await f.seedCopy(path, copyText)
-		const storage = await SyncLocalState.forPlugin(f.plugin)
-		const key = await storage.storeBase(encode(base))
-		const stat = {
-			path: copy.path,
-			basename: copy.name,
-			isDir: false as const,
-			isDeleted: false,
-			...copy.stat,
-		}
-		const records = new SyncRecord(storage)
-		const copyRecord = {
-			local: stat,
-			remote: stat,
-			contentHash: await sha256Base64(encode(copyText)),
-			conflictBase: {
-				key,
-				originalContentHash: await sha256Base64(encode(current)),
-			},
-		}
-		await records.setRecords(new Map([[copy.path, copyRecord]]))
 		try {
 			await f.view.onOpen()
 			await vi.waitFor(() => expect(findButton(f.view, 'Save')).toBeDefined())
-			const choices = f.view.contentEl.querySelectorAll<HTMLButtonElement>(
+			const leftChoices = f.view.contentEl.querySelectorAll<HTMLButtonElement>(
+				'.ncr-pane-accept-btn--left',
+			)
+			const rightChoices = f.view.contentEl.querySelectorAll<HTMLButtonElement>(
 				'.ncr-pane-accept-btn--right',
 			)
-			expect(choices).toHaveLength(matches ? 1 : 3)
-			if (!matches) return
-			choices[0].click()
+			expect(rightChoices).toHaveLength(3)
+			expect(f.view.contentEl.textContent).not.toContain('Base')
+			leftChoices[0].click()
+			rightChoices[1].click()
+			rightChoices[2].click()
 			findButton(f.view, 'Save')!.click()
 			await vi.waitFor(() => expect(f.trashedPaths).toEqual([copy.path]))
 			expect(f.fileText(path)).toBe(

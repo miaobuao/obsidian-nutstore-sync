@@ -1,5 +1,5 @@
 import { diff_match_patch } from 'diff-match-patch'
-import { diff3Segments, diffComm } from '~/sync/core/merge-engines/line-diff3'
+import { diffComm } from '~/sync/core/merge-engines/line-diff3'
 import {
 	detectLineEnding,
 	parseMergeConflictDocument,
@@ -165,7 +165,6 @@ function buildRunsFromChangedMask(
 export function buildConflictCopyDocument(
 	originalText: string,
 	copyText: string,
-	baseText?: string,
 ): ConflictDocument {
 	const eol = detectLineEnding(originalText)
 	const leftLines = originalText.split(/\r?\n/)
@@ -173,42 +172,22 @@ export function buildConflictCopyDocument(
 	const segments: ConflictSegment[] = []
 	let hunkCount = 0
 
-	const appendCommon = (lines: readonly string[]) => {
-		if (!lines.length) return
-		const previous = segments[segments.length - 1]
-		if (previous?.kind === 'common') {
-			for (const line of lines) previous.lines.push(line)
-		} else {
-			segments.push({ kind: 'common', lines: lines.slice() })
-		}
-	}
-	const appendHunk = (left: string[], right: string[], base?: string[]) => {
-		segments.push({
-			kind: 'hunk',
-			id: `hunk-${hunkCount++}`,
-			leftLines: left,
-			rightLines: right,
-			...(base === undefined ? {} : { baseLines: base }),
-		})
-	}
-
-	if (baseText !== undefined) {
-		const merge = diff3Segments(leftLines, baseText.split(/\r?\n/), rightLines)
-		for (const segment of merge.segments) {
-			if (segment.kind === 'conflict') {
-				appendHunk(
-					segment.localLines.slice(),
-					segment.remoteLines.slice(),
-					segment.baseLines.slice(),
-				)
+	for (const region of diffComm(leftLines, rightLines)) {
+		if (region.common !== undefined) {
+			if (!region.common.length) continue
+			const previous = segments[segments.length - 1]
+			if (previous?.kind === 'common') {
+				for (const line of region.common) previous.lines.push(line)
 			} else {
-				appendCommon(segment.lines)
+				segments.push({ kind: 'common', lines: region.common.slice() })
 			}
-		}
-	} else {
-		for (const region of diffComm(leftLines, rightLines)) {
-			if (region.common !== undefined) appendCommon(region.common)
-			else appendHunk(region.buffer1, region.buffer2)
+		} else {
+			segments.push({
+				kind: 'hunk',
+				id: `hunk-${hunkCount++}`,
+				leftLines: region.buffer1,
+				rightLines: region.buffer2,
+			})
 		}
 	}
 

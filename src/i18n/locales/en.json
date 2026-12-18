@@ -96,12 +96,6 @@
 			"name": "Real-time sync",
 			"desc": "Automatically sync changes as soon as files are modified"
 		},
-		"syncMode": {
-			"name": "Sync mode",
-			"desc": "Loose mode is faster when you have many files: it skips files with the same name and size that were never synced. Strict mode compares everything.",
-			"strict": "Strict",
-			"loose": "Loose"
-		},
 		"syncPolicy": {
 			"name": "Sync policy",
 			"desc": "Controls how changes are shared between this device and the cloud. Policies with \"Override\" or \"Revert\" delete files on the other side — use with care.",
@@ -749,9 +743,6 @@
 				"confirmBeforeDeleteInAutoSync": {
 					"name": "Confirm before auto delete"
 				},
-				"syncMode": {
-					"name": "Sync mode"
-				},
 				"conflictStrategy": {
 					"name": "Conflict strategy"
 				},
@@ -842,17 +833,18 @@
 		"skipReason": {
 			"file-too-large": "File too large",
 			"folder-contains-ignored-items": "Folder contains ignored items",
-			"conflict-in-send-only-mode": "Both local and cloud changed; send-only mode preserved the cloud version",
-			"conflict-in-receive-only-mode": "Both local and cloud changed; receive-only mode preserved the local version",
+			"conflict-in-send-only-mode": "Could not safely replace the cloud version; send-only mode kept the cloud file",
+			"conflict-in-receive-only-mode": "Could not safely replace the local version; receive-only mode kept the local file",
 			"deleted-locally-but-changed-remotely": "Deleted locally, but the cloud has changes; skipped to protect cloud edits",
 			"deleted-remotely-but-changed-locally": "Deleted on the cloud, but local has changes; skipped to protect local edits",
 			"path-type-conflict": "Path is a file on one side and a folder on the other; skipped to protect both",
+			"unverified-baseline": "Could not verify that the local and cloud versions matched; kept both files",
 			"path-case-conflict": "Path collides with another path differing only in letter case or Unicode normalization; skipped to prevent overwrite"
 		},
 		"confirmModal": {
 			"title": "Sync confirmation",
 			"policyTitle": "Sync direction",
-			"policyBasis": "Compare each side with the last sync record. Without a record, loose mode treats files with the same path, type and size as identical; strict mode follows the selected policy.",
+			"policyBasis": "Compare against the last verified sync record. Without one, files count as identical only when their contents can be verified; otherwise the selected policy applies.",
 			"policyRecordNote": "Preserved or skipped items are not marked as synchronized; the next sync will evaluate them again against the sync record.",
 			"message": "Sync may modify or delete local files. Back up important files manually first. Conflicts may need manual resolution; the first sync processes all files and may take longer.",
 			"cancel": "Cancel",

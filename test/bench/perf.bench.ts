@@ -1,15 +1,12 @@
 import { bench, describe, vi } from 'vitest'
 
-vi.mock('~/settings', () => ({
-	SyncMode: { LOOSE: 'loose', STRICT: 'strict' },
-}))
+vi.mock('~/settings', () => ({}))
 import { buildLineDiff } from '~/ai/chat/messages/file-diff'
 import { applyHunks, parsePatch } from '~/ai/tools/apply-patch'
 import type { FsWalkResult } from '~/fs/fs.interface'
 import type { StatModel } from '~/model/stat.model'
 import type { SyncRecordModel } from '~/model/sync-record.model'
 import { LogRetention } from '~/services/log-retention'
-import { SyncMode } from '~/settings'
 import { cleanTextMergeEngine } from '~/sync/core/merge-engines/diff3-merge'
 import type {
 	SyncDecisionInput,
@@ -160,12 +157,17 @@ describe('P0-1: Default filter rules & SyncScope multi-pass pipeline', () => {
 		},
 		ignored: false,
 	}))
+	const contentHash = `${'A'.repeat(43)}=`
 	const records = entries.map(
 		(e) =>
-			[e.stat.path, { local: e.stat, remote: e.stat }] as [
-				string,
-				SyncRecordModel,
-			],
+			[
+				e.stat.path,
+				{
+					local: e.stat as Extract<StatModel, { isDir: false }>,
+					remote: e.stat as Extract<StatModel, { isDir: false }>,
+					contentHash,
+				},
+			] as [string, SyncRecordModel],
 	)
 
 	bench('evaluates 10,000 paths against 15 default effective rules', () => {
@@ -188,9 +190,9 @@ describe('P0-1: Default filter rules & SyncScope multi-pass pipeline', () => {
 
 describe('P0-2: TwoWay decider orphan record cleanup', () => {
 	const count = 5_000
-	const stats: FsWalkResult[] = Array.from({ length: count }, (_, i) => {
+	const stats = Array.from({ length: count }, (_, i) => {
 		const path = `folder-${i % 50}/笔记-${i}🌱.md`
-		const stat: StatModel = {
+		const stat: Extract<StatModel, { isDir: false }> = {
 			path,
 			basename: `笔记-${i}🌱.md`,
 			isDir: false,
@@ -201,7 +203,10 @@ describe('P0-2: TwoWay decider orphan record cleanup', () => {
 		return { stat, ignored: false }
 	})
 	const syncRecords = new Map<string, SyncRecordModel>(
-		stats.map((s) => [s.stat.path, { local: s.stat, remote: s.stat }]),
+		stats.map((s) => [
+			s.stat.path,
+			{ local: s.stat, remote: s.stat, contentHash: `${'A'.repeat(43)}=` },
+		]),
 	)
 	const stubTaskFactory = new Proxy({} as TaskFactory, {
 		get: () => () => ({}) as BaseTask,
@@ -212,15 +217,12 @@ describe('P0-2: TwoWay decider orphan record cleanup', () => {
 			skipLargeFiles: { maxSize: '' },
 			mobileAppDownloadFileChunkSize: '',
 			conflictStrategy: ConflictStrategy.NoConflictMerge,
-			syncMode: SyncMode.STRICT,
 			configDir: '.obsidian',
 		},
 		localStats: stats,
 		remoteStats: stats,
 		syncRecords,
 		remoteBaseDir: '/remote/',
-		getBaseContent: async () => null,
-		compareFileContent: async () => true,
 		getLocalContentHash: async () => null,
 		taskFactory: stubTaskFactory,
 	}

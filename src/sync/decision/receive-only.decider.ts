@@ -9,7 +9,11 @@ import { isSub } from '~/utils/is-sub'
 import remotePathToAbsolute from '~/utils/remote-path-to-absolute'
 import { remotePathToLocalPath } from '~/utils/remote-path-to-local-path'
 import { hasFolderContentChanged } from '../core/has-folder-content-changed'
-import { areLooseEqualFiles } from '../core/loose-equality'
+import {
+	hasVerifiedFileBaseline,
+	isStrongFileEtag,
+	compareFileForEquality,
+} from '../core/file-equality'
 import { getFileChanges, hasFileMetadataChanged } from '../core/file-changes'
 import {
 	analyzePathCollisions,
@@ -140,6 +144,15 @@ export async function receiveOnlyDecider(
 			localPath: p,
 			remoteBaseDir,
 		}
+		if (local && !isStrongFileEtag(remote.etag)) {
+			tasks.push(
+				taskFactory.createSkippedTask({
+					...taskOptions,
+					reason: SkipReason.ConflictInReceiveOnlyMode,
+				}),
+			)
+			return false
+		}
 		if (
 			exceedsMaxFileSize(remote, maxFileSize) ||
 			(local !== undefined && exceedsMaxFileSize(local, maxFileSize))
@@ -197,7 +210,9 @@ export async function receiveOnlyDecider(
 		}
 		const remote = remoteStatsMap.get(p)
 		const local = localStatsMap.get(p)
-		const record = syncRecords.get(p)
+		const previous = syncRecords.get(p)
+		const record =
+			previous && hasVerifiedFileBaseline(previous) ? previous : undefined
 		const taskOptions = {
 			remotePath: p,
 			localPath: p,
@@ -208,28 +223,57 @@ export async function receiveOnlyDecider(
 		}
 
 		if (local && remote) {
-			// In loose mode, same-path same-type same-size files are considered equal.
-			if (!record && areLooseEqualFiles(settings.syncMode, local, remote)) {
+			if (
+				exceedsMaxFileSize(remote, maxFileSize) ||
+				exceedsMaxFileSize(local, maxFileSize)
+			) {
 				tasks.push(
-					taskFactory.createNoopTask({
+					taskFactory.createSkippedTask({
 						...taskOptions,
-						localStat: local,
-						remoteStat: remote,
+						reason: SkipReason.FileTooLarge,
+						maxSize: maxFileSize,
+						...(hasKnownFileSize(remote) ? { remoteSize: remote.size } : {}),
+						localSize: local.size,
 					}),
 				)
 				continue
 			}
+		}
+
+		const comparison =
+			local && remote
+				? await compareFileForEquality(
+						input,
+						taskOptions,
+						local,
+						remote,
+						record,
+					)
+				: undefined
+		if (comparison?.equalTask) {
+			tasks.push(comparison.equalTask)
+			continue
+		}
+		if (local && remote) {
 			if (!record) {
-				logger.debug({
-					reason: 'both exist without record — pull from remote',
-					localPath: p,
-					remotePath: remotePathToAbsolute(remoteBaseDir, p),
-				})
-				pullRemoteFile(p, remote, local)
+				if (mode.revertLocalChanges) pullRemoteFile(p, remote, local)
+				else
+					tasks.push(
+						taskFactory.createSkippedTask({
+							...taskOptions,
+							reason: SkipReason.ConflictInReceiveOnlyMode,
+						}),
+					)
 				continue
 			}
 			const { localChanged, remoteStatus, remoteChanged } =
-				await getFileChanges(input, local, remote, record)
+				await getFileChanges(
+					input,
+					local,
+					remote,
+					record,
+					comparison?.localHash,
+				)
 			if (remoteStatus === 'unverified') {
 				if (mode.revertLocalChanges && localChanged) {
 					logger.debug({
@@ -280,7 +324,7 @@ export async function receiveOnlyDecider(
 		}
 
 		if (!local && remote) {
-			if (record && !mode.revertLocalChanges) {
+			if (previous && !mode.revertLocalChanges) {
 				logger.debug({
 					reason: 'preserve local deletion until revert',
 					localPath: p,
@@ -324,6 +368,14 @@ export async function receiveOnlyDecider(
 					localPath: p,
 					remotePath: remotePathToAbsolute(remoteBaseDir, p),
 				})
+				if (previous) {
+					tasks.push(
+						taskFactory.createSkippedTask({
+							...taskOptions,
+							reason: SkipReason.DeletedRemotelyButChangedLocally,
+						}),
+					)
+				}
 				continue
 			}
 			const localChanged = hasFileMetadataChanged(local, record.local)

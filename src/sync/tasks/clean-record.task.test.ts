@@ -20,7 +20,7 @@ function recordsFixture() {
 	)
 }
 
-function makeStat(path: string): StatModel {
+function makeStat(path: string): Extract<StatModel, { isDir: false }> {
 	return {
 		path,
 		basename: path.split('/').pop() ?? path,
@@ -43,7 +43,10 @@ describe('CleanRecordTask batching and SyncRecord.batchDelete', () => {
 		const initial = new Map(
 			[keepPath, ...orphanPaths].map((p) => {
 				const stat = makeStat(p)
-				return [p, { local: stat, remote: stat }]
+				return [
+					p,
+					{ local: stat, remote: stat, contentHash: `${'A'.repeat(43)}=` },
+				]
 			}),
 		)
 		await syncRecord.setRecords(initial)

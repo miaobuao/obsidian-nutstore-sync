@@ -128,7 +128,6 @@ export default class SyncExecutorService extends BaseService {
 				conflictStrategy,
 				loginMode: this.plugin.settings.loginMode,
 				remoteBaseDir: this.plugin.remoteBaseDir,
-				syncMode: this.plugin.settings.syncMode,
 				realtimeSync: this.plugin.settings.realtimeSync,
 				autoSyncIntervalSeconds: this.plugin.settings.autoSyncIntervalSeconds,
 				startupSyncDelaySeconds: this.plugin.settings.startupSyncDelaySeconds,

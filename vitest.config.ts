@@ -93,6 +93,10 @@ export default defineConfig({
 				test: {
 					name: 'sim',
 					environment: 'node',
+					env: {
+						NS_DAV_ENDPOINT: 'https://nutstore.sim.test/dav',
+						NS_NSDAV_ENDPOINT: 'https://nutstore.sim.test/nsdav',
+					},
 					include: SIM_TEST_PATTERNS,
 					testTimeout: 30_000,
 				},

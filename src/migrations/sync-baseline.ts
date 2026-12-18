@@ -2,7 +2,11 @@ import type { Vault } from 'obsidian'
 import { objectHash, sha256 } from 'ohash'
 import { join } from 'path-browserify'
 import type { StatModel } from '~/model/stat.model'
-import { isDigest, type SyncRecordModel } from '~/model/sync-record.model'
+import {
+	isDigest,
+	isFileSyncRecordModel,
+	type SyncRecordModel,
+} from '~/model/sync-record.model'
 import { createIndexedDbStorage } from '~/storage/indexed-db-storage'
 import { PLUGIN_CACHE_DB_NAME } from '~/storage/kv'
 import {
@@ -16,9 +20,10 @@ import { sha256Base64 } from '~/utils/sha256'
 import { stdRemotePath } from '~/utils/std-remote-path'
 import { runMigration } from './linear'
 
-export const legacySyncRecordKV = createIndexedDbStorage<
-	Map<string, SyncRecordModel>
->(PLUGIN_CACHE_DB_NAME, 'sync_record')
+export const legacySyncRecordKV = createIndexedDbStorage<Map<string, unknown>>(
+	PLUGIN_CACHE_DB_NAME,
+	'sync_record',
+)
 export const legacyBaseBlobKV = createIndexedDbStorage<Blob>(
 	PLUGIN_CACHE_DB_NAME,
 	'base_blob_store',
@@ -26,33 +31,7 @@ export const legacyBaseBlobKV = createIndexedDbStorage<Blob>(
 
 type MigrationState = { version: 0; binding?: string } | { version: 1 }
 
-function withoutUnavailableBases(
-	record: SyncRecordModel,
-	availableBases: ReadonlySet<string>,
-): SyncRecordModel {
-	const isFile = !record.local.isDir && !record.remote.isDir
-	const keepBase = isFile && record.base && availableBases.has(record.base.key)
-	const keepConflictBase =
-		isFile && record.conflictBase && availableBases.has(record.conflictBase.key)
-	if (
-		Boolean(keepBase) === Boolean(record.base) &&
-		Boolean(keepConflictBase) === Boolean(record.conflictBase)
-	) {
-		return record
-	}
-	const contentHash = isFile
-		? (record.contentHash ?? record.base?.key)
-		: undefined
-	return {
-		local: record.local,
-		remote: record.remote,
-		...(keepBase ? { base: record.base } : {}),
-		...(keepConflictBase ? { conflictBase: record.conflictBase } : {}),
-		...(contentHash ? { contentHash } : {}),
-	}
-}
-
-function sanitizeLegacyStat(raw: unknown): StatModel | undefined {
+function sanitizeStatModel(raw: unknown): StatModel | undefined {
 	if (!raw || typeof raw !== 'object') return undefined
 	const stat = raw as Partial<StatModel>
 	if (
@@ -106,43 +85,29 @@ function sanitizeLegacyRecord(raw: unknown): SyncRecordModel | undefined {
 		local?: unknown
 		remote?: unknown
 		base?: unknown
-		conflictBase?: unknown
 		contentHash?: unknown
 	}
-	const local = sanitizeLegacyStat(record.local)
-	const remote = sanitizeLegacyStat(record.remote)
+	const local = sanitizeStatModel(record.local)
+	const remote = sanitizeStatModel(record.remote)
 	if (!local || !remote) return undefined
+	if (local.isDir && remote.isDir) {
+		return { local, remote }
+	}
+	if (local.isDir || remote.isDir) return undefined
 	const rawBase =
 		record.base && typeof record.base === 'object'
 			? (record.base as { key?: unknown })
 			: undefined
-	const base =
-		rawBase && isDigest(rawBase.key) ? { key: rawBase.key } : undefined
-	const rawConflictBase =
-		record.conflictBase && typeof record.conflictBase === 'object'
-			? (record.conflictBase as {
-					key?: unknown
-					originalContentHash?: unknown
-				})
-			: undefined
-	const conflictBase =
-		rawConflictBase &&
-		isDigest(rawConflictBase.key) &&
-		isDigest(rawConflictBase.originalContentHash)
-			? {
-					key: rawConflictBase.key,
-					originalContentHash: rawConflictBase.originalContentHash,
-				}
-			: undefined
 	const contentHash = isDigest(record.contentHash)
 		? record.contentHash
-		: undefined
+		: isDigest(rawBase?.key)
+			? rawBase.key
+			: undefined
+	if (!contentHash) return undefined
 	return {
 		local,
 		remote,
-		...(base ? { base } : {}),
-		...(conflictBase ? { conflictBase } : {}),
-		...(contentHash ? { contentHash } : {}),
+		contentHash,
 	}
 }
 
@@ -233,7 +198,7 @@ export async function migrateSyncBaseline(
 			const unclaimed = state.binding === undefined
 			const existing =
 				unclaimed && (await vault.adapter.exists(target.baseline.directory))
-			let records: Map<string, SyncRecordModel> | null = null
+			let records: Map<string, unknown> | null = null
 			if (!existing) {
 				try {
 					records = await legacySyncRecordKV.get(namespace)
@@ -272,13 +237,10 @@ export async function migrateSyncBaseline(
 							if (unclaimed) await claim.write(binding)
 							const keys = new Set<string>()
 							for (const record of sanitized.values()) {
-								if (record.base) keys.add(record.base.key)
-								if (record.conflictBase) keys.add(record.conflictBase.key)
+								if (isFileSyncRecordModel(record)) keys.add(record.contentHash)
 							}
-							const availableBases = new Set<string>()
 							for (const key of keys) {
 								if (await target.getBase(key)) {
-									availableBases.add(key)
 									continue
 								}
 								let bytes: ArrayBuffer
@@ -295,14 +257,7 @@ export async function migrateSyncBaseline(
 								}
 								if ((await sha256Base64(bytes)) === key) {
 									await target.storeBase(bytes)
-									availableBases.add(key)
 								}
-							}
-							for (const [path, record] of sanitized) {
-								sanitized.set(
-									path,
-									withoutUnavailableBases(record, availableBases),
-								)
 							}
 							await target.baseline.write(sanitized)
 						}

@@ -79,24 +79,20 @@ Use only when the local vault must be made to match the cloud.
 - Back up first and review pending operations, because this mode can delete
   local-only content.
 
-## Strict and loose modes
+## Matching files on the first sync
 
-- **Strict** checks same-path files without synchronization history instead of
-  assuming they are equal. In two-way sync, such a pair is handled as a
-  conflict; one-way policies follow their chosen source side.
-- **Loose** is the default and is faster for large vaults. If a same-path file
-  has no synchronization history and both copies have the same byte size, it
-  is treated as already synchronized. Their contents are not compared in that
-  case.
-
-Use strict mode when correctness matters more than speed, especially after
-copying files independently to both locations. Use loose mode only when equal
-sizes are an acceptable shortcut.
+Files at the same path are not considered identical merely because their sizes
+match. When a Nutstore content ETag verifies that the bytes match, the plugin
+records that match without transferring the file. If it cannot verify the
+match, two-way sync uses its conflict strategy and ordinary one-way policies
+preserve both copies. Explicit override and revert policies still select their
+configured source.
 
 ## Conflict resolution
 
-A two-way file conflict occurs when both copies changed since their last
-known common state. The selected strategy applies to that file.
+A two-way file conflict can occur when both copies changed since their last
+known common state, or when matching paths do not have a verified common state.
+The selected strategy applies to that file.
 
 - **Merge when safe** combines supported changes without conflict markers.
   Markdown and plain text merge non-overlapping line edits against the last
@@ -154,8 +150,8 @@ the exact allowed values, read `references/settings.md`.
    item, a conflict marker, or a connection/error message.
 2. Confirm the intended source of truth and the active policy before proposing
    an override or revert policy.
-3. Check filters, file-size limits, and the selected strict/loose mode before
-   treating an item as a conflict.
+3. Check path filters, file-size limits, and whether both versions share a
+   verified sync record before treating an item as a conflict.
 4. For a conflict, preserve copies of both versions, choose a strategy that
    matches the user's intent, then review the resulting file.
 5. Ask for the visible error or a redacted log excerpt if more evidence is

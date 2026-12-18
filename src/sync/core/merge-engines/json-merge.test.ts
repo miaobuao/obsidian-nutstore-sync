@@ -226,7 +226,7 @@ describe('ConflictResolveTask JSON integration', () => {
 					mtime: clock.now() - 10_000,
 					etag: 'old-etag',
 				},
-				base: { key: storedBase },
+				contentHash: storedBase,
 			},
 		})
 

@@ -1,7 +1,10 @@
 import { createDeferred } from '@test/harness/async-scheduler'
 import { MemoryVault } from '@test/harness/memory-vault'
 import { describe, expect, it, vi } from 'vitest'
-import type { SyncRecordModel } from '~/model/sync-record.model'
+import type {
+	FileSyncRecordModel,
+	SyncRecordModel,
+} from '~/model/sync-record.model'
 import { createEncryptedLocalState } from './local-crypto'
 import { getLocalStateDir, LocalState } from './local-state'
 import { SyncRecord } from './sync-record'
@@ -11,7 +14,13 @@ import {
 	SyncLocalState,
 } from './sync-state'
 
-function createTestRecord(path: string, mtime = 1): SyncRecordModel {
+const TEST_DIGEST = `${'A'.repeat(43)}=`
+
+function createTestRecord(
+	path: string,
+	mtime = 1,
+	contentHash = TEST_DIGEST,
+): FileSyncRecordModel {
 	const basename = path.split('/').pop() ?? path
 	return {
 		local: {
@@ -31,6 +40,7 @@ function createTestRecord(path: string, mtime = 1): SyncRecordModel {
 			size: 1,
 			etag: `etag-${mtime}`,
 		},
+		contentHash,
 	}
 }
 
@@ -62,6 +72,7 @@ describe('device-local state', () => {
 				size: 1,
 				etag: 'meaningless-etag',
 			},
+			contentHash: key,
 		}
 		await new SyncRecord(state).setRecords(new Map([[recordPath, record]]))
 		const rawBaseline = await memory.adapter.read(
@@ -297,7 +308,7 @@ describe('device-local state', () => {
 		await syncRecord.setRecords(
 			new Map([
 				[pathA, createTestRecord(pathA, 1)],
-				[pathB, { ...createTestRecord(pathB, 1), base: { key: retainedBase } }],
+				[pathB, createTestRecord(pathB, 1, retainedBase)],
 			]),
 		)
 
@@ -320,9 +331,7 @@ describe('device-local state', () => {
 
 		// Writing clean records heals/clears the damaged bucket so GC can proceed
 		await new SyncRecord(state).setRecords(
-			new Map([
-				[pathB, { ...createTestRecord(pathB, 1), base: { key: retainedBase } }],
-			]),
+			new Map([[pathB, createTestRecord(pathB, 1, retainedBase)]]),
 		)
 		expect(await state.baseline.read()).toMatchObject({ damaged: false })
 		expect(await adapter.exists(bucketA)).toBe(false)

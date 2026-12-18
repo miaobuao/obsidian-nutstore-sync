@@ -1,10 +1,7 @@
 import { NutstoreFileSystem } from '~/fs/nutstore'
-import { Platform } from 'obsidian'
-import { getMaxHashBytes } from '~/model/sync-record.model'
-import { arrayBufferEquals } from '~/utils/array-buffer-equals'
 import { SyncRecord } from '~/storage/sync-record'
-import { existsLocalPath, readLocalBinary } from '~/utils/local-vault-io'
-import { sha256Base64 } from '~/utils/sha256'
+import { isAbortError } from '~/utils/abort'
+import { hashStableLocalFile } from '~/utils/hash-local-file'
 import { MaybePromise } from '~/utils/types'
 import { NutstoreSync } from '..'
 import CleanRecordTask from '../tasks/clean-record.task'
@@ -116,34 +113,27 @@ export default abstract class BaseSyncDecider {
 				new SkippedTask({ ...commonTaskOptions, ...options }),
 		}
 
-		const compareFileContent = async (
-			filePath: string,
-			baseContent: ArrayBuffer,
-		): Promise<boolean> => {
-			const exists = await existsLocalPath(this.vault, filePath)
-			if (!exists) return false
-			const currentContent = await readLocalBinary(this.vault, filePath)
-			return arrayBufferEquals(baseContent, currentContent)
-		}
-
-		const getBaseContent = async (key: string): Promise<ArrayBuffer | null> => {
-			const blob = await syncRecordStorage.storage.getBase(key)
-			if (!blob) return null
-			return await blob.arrayBuffer()
-		}
-
 		const getLocalContentHash = async (
 			filePath: string,
 			size: number,
+			expectedMtime?: number,
 		): Promise<string | null> => {
-			if (size > getMaxHashBytes(Platform.isMobile)) {
+			try {
+				const digest = await hashStableLocalFile(
+					this.vault,
+					{ path: filePath, size, mtime: expectedMtime },
+					{ signal: this.sync.signal, probeVault: this.sync.stateVault },
+				)
+				return digest?.contentHash ?? null
+			} catch (error) {
+				if (isAbortError(error)) throw error
+				this.sync.logger.debug({
+					reason: 'unable to witness local file content',
+					localPath: filePath,
+					error: error instanceof Error ? error.message : String(error),
+				})
 				return null
 			}
-			if (!(await existsLocalPath(this.vault, filePath))) {
-				return null
-			}
-			const content = await readLocalBinary(this.vault, filePath)
-			return await sha256Base64(content)
 		}
 
 		return {
@@ -153,7 +143,6 @@ export default abstract class BaseSyncDecider {
 				mobileAppDownloadFileChunkSize:
 					this.sync.settings.mobileAppDownloadFileChunkSize,
 				conflictStrategy: this.sync.conflictStrategy,
-				syncMode: this.sync.settings.syncMode,
 				configDir: this.vault.configDir,
 			},
 			localStats: scope.apply(this.localStats),
@@ -166,8 +155,6 @@ export default abstract class BaseSyncDecider {
 				),
 			),
 			remoteBaseDir: this.remoteBaseDir,
-			getBaseContent,
-			compareFileContent,
 			getLocalContentHash,
 			taskFactory,
 		}

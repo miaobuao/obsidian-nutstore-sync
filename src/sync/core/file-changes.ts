@@ -1,5 +1,7 @@
 import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
+import { isDigest } from '~/model/sync-record.model'
 import { isSameTime } from '~/utils/is-same-time'
+import { isStrongFileEtag } from './file-equality'
 import type {
 	SyncDecisionInput,
 	SyncRecordItem,
@@ -30,8 +32,7 @@ export function hasFileMetadataChanged(
 /**
  * Single authoritative evaluation of remote file state against a recorded baseline.
  * - Both sides carry `etag` → compares `etag` verbatim (ignores `mtime`).
- * - Missing `etag` (legacy record) → returns `'changed'` if `size`/`mtime` differ,
- *   otherwise `'unverified'` (never `'unchanged'`, never authorizes remote overwrite/deletion).
+ * - Missing or weak ETag → unverified: metadata cannot authorize an overwrite or deletion.
  */
 export function evaluateRemoteFileChange(
 	current: Extract<StatModel, { isDir: false }>,
@@ -40,11 +41,8 @@ export function evaluateRemoteFileChange(
 	if (recorded.isDir) {
 		return 'changed'
 	}
-	if (current.etag && recorded.etag) {
+	if (isStrongFileEtag(current.etag) && isStrongFileEtag(recorded.etag)) {
 		return current.etag === recorded.etag ? 'unchanged' : 'changed'
-	}
-	if (hasFileMetadataChanged(current, recorded)) {
-		return 'changed'
 	}
 	return 'unverified'
 }
@@ -58,6 +56,7 @@ export async function getFileChanges(
 	local: Extract<StatModel, { isDir: false }>,
 	remote: Extract<StatModel, { isDir: false }>,
 	record: SyncRecordItem,
+	localHash?: string | null,
 ): Promise<{
 	localChanged: boolean
 	remoteStatus: RemoteChangeStatus
@@ -72,11 +71,15 @@ export async function getFileChanges(
 	let contentCheck = localSizeChanged ? 'size-differs' : 'mtime-unchanged'
 	if (localMtimeChanged && !localSizeChanged) {
 		contentCheck = 'no-base'
-		if (record.base?.key && !record.local.isDir) {
-			const base = await input.getBaseContent(record.base.key)
-			contentCheck = 'base-unavailable'
-			if (base) {
-				localChanged = !(await input.compareFileContent(local.path, base))
+		const recordedHash = record.contentHash
+		if (isDigest(recordedHash)) {
+			const observedHash =
+				localHash === undefined
+					? await input.getLocalContentHash(local.path, local.size, local.mtime)
+					: localHash
+			contentCheck = 'content-unavailable'
+			if (isDigest(observedHash)) {
+				localChanged = observedHash !== recordedHash
 				contentCheck = localChanged ? 'content-differs' : 'content-equal'
 			}
 		}

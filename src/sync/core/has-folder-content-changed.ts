@@ -1,6 +1,7 @@
 import type { StatModel } from '~/model/stat.model'
 import type { SyncRecordModel } from '~/model/sync-record.model'
 import { isSub } from '~/utils/is-sub'
+import { hasVerifiedFileBaseline } from './file-equality'
 import {
 	evaluateRemoteFileChange,
 	hasFileMetadataChanged,
@@ -34,6 +35,8 @@ export function hasFolderContentChanged(
 			if (!recorded.isDir) {
 				return true
 			}
+		} else if (!hasVerifiedFileBaseline(subRecord)) {
+			return true
 		} else if (side === 'remote') {
 			if (evaluateRemoteFileChange(sub, subRecord.remote) !== 'unchanged') {
 				return true

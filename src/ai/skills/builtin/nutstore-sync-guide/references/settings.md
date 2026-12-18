@@ -27,8 +27,7 @@ A write applies only the keys present in the JSON you save; keys you omit keep
 their current value. The file must be valid JSON and must include at least one
 supported setting.
 
-- **With bash**: rewrite the file with `jq` or a direct write, for example:
-  `cat /.config/nutstore-sync/settings.json | jq '.syncMode = "strict"' > /.config/nutstore-sync/settings.json`.
+- **With bash**: rewrite the file with `jq` or a direct write.
   An invalid write fails and changes nothing.
 - **With apply_patch**: read the file first, then update it with a normal
   `*** Update File: /.config/nutstore-sync/settings.json` patch.
@@ -44,7 +43,6 @@ supported setting.
 | `realtimeSync`                  | boolean                                                         |                                                                                                                                                                                                            |
 | `confirmBeforeSync`             | boolean                                                         |                                                                                                                                                                                                            |
 | `confirmBeforeDeleteInAutoSync` | boolean                                                         |                                                                                                                                                                                                            |
-| `syncMode`                      | `strict` or `loose`                                             |                                                                                                                                                                                                            |
 | `conflictStrategy`              | one of `no-conflict-merge`, `local-priority`, `server-priority` |                                                                                                                                                                                                            |
 | `configDirSyncMode`             | one of `none`, `bookmarks`, `all`                               | `none` excludes the config directory, `bookmarks` syncs only `bookmarks.json`, `all` adds no rules — the config directory is included unless your own filter rules exclude it.                             |
 | `language`                      | `zh`, `en`, or `""`                                             | Empty string means auto.                                                                                                                                                                                   |
@@ -56,7 +54,6 @@ Use this neutral example only when the user needs the file format:
 
 ```json
 {
-	"syncMode": "strict",
 	"realtimeSync": true,
 	"startupSyncDelaySeconds": 30,
 	"skipLargeFiles": {

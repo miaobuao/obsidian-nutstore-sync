@@ -18,7 +18,6 @@ import { LocalVaultFileSystem } from '~/fs/local-vault'
 import { NutstoreFileSystem } from '~/fs/nutstore'
 import i18n from '~/i18n'
 import { closeModalOnAbort } from '~/modules/modal-lifetime'
-import { MAX_MOBILE_HASH_BYTES } from '~/model/sync-record.model'
 import { SyncPolicy, type NutstoreSettings } from '~/settings'
 import { SyncRecord } from '~/storage/sync-record'
 import { SyncLocalState } from '~/storage/sync-state'
@@ -106,6 +105,8 @@ const LOCAL_TRAVERSAL_OPTIONS: Record<
 	},
 }
 
+const MOBILE_LARGE_UPLOAD_WARNING_BYTES = 20 * 1024 * 1024
+
 export class NutstoreSync {
 	readonly remoteFs: NutstoreFileSystem
 	private readonly localFS: LocalVaultFileSystem
@@ -117,6 +118,12 @@ export class NutstoreSync {
 	readonly logger: SyncLogger
 	readonly settings: NutstoreSettings
 	remoteRootExists?: boolean
+	get stateVault() {
+		return this.options.stateVault
+	}
+	get signal() {
+		return this.options.signal
+	}
 	private get isCancelled() {
 		return this.options.signal.aborted
 	}
@@ -127,7 +134,7 @@ export class NutstoreSync {
 		}
 	}
 
-	private throwIfCancelled(): void {
+	throwIfCancelled(): void {
 		throwIfAborted(this.options.signal)
 	}
 
@@ -611,7 +618,8 @@ export class NutstoreSync {
 				? localStats
 						.filter(
 							({ stat }) =>
-								!stat.isDir && (stat.size ?? 0) > MAX_MOBILE_HASH_BYTES,
+								!stat.isDir &&
+								(stat.size ?? 0) > MOBILE_LARGE_UPLOAD_WARNING_BYTES,
 						)
 						.map(({ stat }) => stat.path)
 				: [],
@@ -952,6 +960,7 @@ export class NutstoreSync {
 			progress,
 			this.scope,
 			() => this.isCancelled,
+			this.signal,
 		)
 	}
 

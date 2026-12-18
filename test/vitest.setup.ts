@@ -2,6 +2,11 @@ import 'fake-indexeddb/auto'
 import { webcrypto } from 'node:crypto'
 import { LogLevels } from 'consola'
 import logger from '~/utils/logger'
+import { fetchMemoryVaultResource } from './harness/memory-vault'
+
+const runtimeFetch = globalThis.fetch
+globalThis.fetch = (input, init) =>
+	fetchMemoryVaultResource(input, init) ?? runtimeFetch(input, init)
 
 if (!globalThis.crypto) {
 	globalThis.crypto = webcrypto as Crypto

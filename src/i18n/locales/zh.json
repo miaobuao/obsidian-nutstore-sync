@@ -433,12 +433,6 @@
 			"name": "实时同步",
 			"desc": "文件修改后自动进行同步"
 		},
-		"syncMode": {
-			"name": "同步模式",
-			"desc": "文件很多时建议选“宽松”，速度更快：它会跳过两边都存在、同名且大小相同但从未同步过的文件。严格模式会逐一比对。",
-			"strict": "严格",
-			"loose": "宽松"
-		},
 		"syncPolicy": {
 			"name": "同步策略",
 			"desc": "控制本机与云端如何同步变更。带“覆盖”或“还原”的策略会删除另一端的多余文件，请谨慎使用。",
@@ -749,9 +743,6 @@
 				"confirmBeforeDeleteInAutoSync": {
 					"name": "自动同步删除前确认"
 				},
-				"syncMode": {
-					"name": "同步模式"
-				},
 				"conflictStrategy": {
 					"name": "冲突解决策略"
 				},
@@ -842,17 +833,18 @@
 		"skipReason": {
 			"file-too-large": "文件过大",
 			"folder-contains-ignored-items": "文件夹包含被忽略的文件",
-			"conflict-in-send-only-mode": "本地和云端都已变更；当前为仅发送模式，已保留云端版本",
-			"conflict-in-receive-only-mode": "本地和云端都已变更；当前为仅接收模式，已保留本地版本",
+			"conflict-in-send-only-mode": "无法安全覆盖云端版本；仅发送模式已保留云端文件",
+			"conflict-in-receive-only-mode": "无法安全覆盖本地版本；仅接收模式已保留本地文件",
 			"deleted-locally-but-changed-remotely": "本地已删除，但云端有修改；为避免误删云端改动，已跳过此项",
 			"deleted-remotely-but-changed-locally": "云端已删除，但本地有修改；为避免误删本地改动，已跳过此项",
 			"path-type-conflict": "同一路径一端是文件、另一端是文件夹；已跳过以保护双方内容",
+			"unverified-baseline": "无法确认两份内容相同，已保留本地和云端版本",
 			"path-case-conflict": "路径与另一项仅存在大小写或 Unicode 编码差异；已跳过以防互相覆盖"
 		},
 		"confirmModal": {
 			"title": "同步确认",
 			"policyTitle": "同步方式",
-			"policyBasis": "分别与上次同步记录比较。无记录时，宽松模式视同路径、同类型且大小相同的文件为一致；严格模式按所选策略处理。",
+			"policyBasis": "优先与上次验证过的同步记录比较。没有可用记录时，只有验证内容相同才视为一致，否则按所选策略处理。",
 			"policyRecordNote": "“保留”或“跳过”不会标记为已同步，下一次仍会按同步记录重新判断。",
 			"message": "同步可能修改或删除本地文件，建议先手动备份重要文件。冲突可能需手动处理；首次同步需处理所有文件，耗时可能较长。",
 			"cancel": "取消",

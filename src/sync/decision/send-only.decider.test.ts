@@ -3,7 +3,6 @@ import type { Vault } from 'obsidian'
 import type { WebDAVClient } from 'webdav'
 import type { StatModel } from '~/model/stat.model'
 import type { SyncRecord } from '~/storage/sync-record'
-import { SyncMode } from '~/settings'
 import type { SyncLogger } from '~/sync/log'
 import { ConflictStrategy } from '../tasks/conflict-resolve.task'
 import PushTask from '../tasks/push.task'
@@ -16,9 +15,7 @@ import type {
 	TaskFactory,
 } from './sync-decision.interface'
 
-vi.mock('~/settings', () => ({
-	SyncMode: { LOOSE: 'loose', STRICT: 'strict' },
-}))
+vi.mock('~/settings', () => ({}))
 vi.mock('./base.decider', () => ({ default: class {} }))
 
 const sharedTaskDeps = {
@@ -124,7 +121,6 @@ describe('sendOnlyDecider folder recreation', () => {
 				skipLargeFiles: { maxSize: '' },
 				mobileAppDownloadFileChunkSize: '',
 				conflictStrategy: ConflictStrategy.NoConflictMerge,
-				syncMode: SyncMode.LOOSE,
 				configDir: '.obsidian',
 			},
 			localStats: [
@@ -135,8 +131,6 @@ describe('sendOnlyDecider folder recreation', () => {
 			remoteStats: [{ stat: dirStat('目录 🌱'), ignored: false }],
 			syncRecords: records,
 			remoteBaseDir: '/sync',
-			getBaseContent: vi.fn(async () => null),
-			compareFileContent: vi.fn(async () => false),
 			getLocalContentHash: vi.fn(async () => null),
 			taskFactory,
 		}

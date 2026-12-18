@@ -79,6 +79,32 @@ function isHidden(rel: string, configDir: string): boolean {
 		.some((s) => s !== '.' && s !== '..' && s.startsWith('.'))
 }
 
+const RESOURCE_HOST = 'memory-vault'
+let nextResourceId = 0
+const resourceVaults = new Map<string, WeakRef<MemoryVault>>()
+const resourceVaultGc = new FinalizationRegistry<string>((id) =>
+	resourceVaults.delete(id),
+)
+
+export function fetchMemoryVaultResource(
+	input: Parameters<typeof fetch>[0],
+	init?: RequestInit,
+) {
+	const value =
+		input instanceof URL
+			? input.href
+			: typeof input === 'string'
+				? input
+				: input.url
+	if (!value.startsWith(`app://${RESOURCE_HOST}/`)) return undefined
+	const [, id, encodedPath] = new URL(value).pathname.split('/')
+	const vault = resourceVaults.get(id)?.deref()
+	if (!vault) throw new Error('Memory Vault resource unavailable')
+	return Promise.resolve(
+		vault.openResource(decodeURIComponent(encodedPath), init),
+	)
+}
+
 /**
  * In-memory Obsidian `Vault` + `DataAdapter` + `FileManager` shared across
  * unit tests, benchmarks, and deterministic simulation tests.
@@ -90,6 +116,11 @@ export class MemoryVault {
 	readonly mtimeResolutionMs: number
 	readonly nodes = new Map<string, StoredNode>()
 	readonly mutations: VaultMutation[] = []
+	readonly resourceReads: { path: string; range: string | null }[] = []
+	onResourceChunk?: (path: string, offset: number) => void
+	resourceChunkSize = 64 * 1024
+	ignoreResourceRange = false
+	private readonly resourceId = String(++nextResourceId)
 	readonly faults: MemoryVaultFaults = {}
 	readonly adapter: DataAdapter
 	readonly vault: Vault
@@ -115,12 +146,45 @@ export class MemoryVault {
 		this.adapter = this.buildAdapter()
 		this.vault = this.buildVault()
 		this.fileManager = this.buildFileManager()
+		resourceVaults.set(this.resourceId, new WeakRef(this))
+		resourceVaultGc.register(this, this.resourceId)
 		this.secretStorage = asSecretStorage(this.secrets)
 		this.app = {
 			vault: this.vault,
 			fileManager: this.fileManager,
 			secretStorage: this.secretStorage,
 		}
+	}
+
+	openResource(path: string, init?: RequestInit) {
+		const rel = normalizeRel(path)
+		const node = this.nodes.get(rel)
+		const range = new Headers(init?.headers).get('range')
+		this.resourceReads.push({ path: rel, range })
+		if (node?.kind !== 'file') return new Response(null, { status: 404 })
+		const bytes = node.bytes
+		const query =
+			!this.ignoreResourceRange && /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
+		let offset = query ? Number(query[1]) : 0
+		const end = query ? Number(query[2]) + 1 : bytes.length
+		return new Response(
+			new ReadableStream<Uint8Array>({
+				pull: (controller) => {
+					this.onResourceChunk?.(rel, offset)
+					if (init?.signal?.aborted) return controller.error(init.signal.reason)
+					if (offset >= end) return controller.close()
+					const next = Math.min(end, offset + this.resourceChunkSize)
+					controller.enqueue(bytes.subarray(offset, next))
+					offset = next
+				},
+			}),
+			{
+				status: query ? 206 : 200,
+				headers: query
+					? { 'Content-Range': `bytes ${query[1]}-${query[2]}/${bytes.length}` }
+					: {},
+			},
+		)
 	}
 
 	private timestamp(): number {
@@ -465,7 +529,7 @@ export class MemoryVault {
 				return true
 			},
 			getResourcePath: (path: string) =>
-				`app://local/${encodeURIComponent(normalizeRel(path))}`,
+				`app://${RESOURCE_HOST}/${this.resourceId}/${encodeURIComponent(normalizeRel(path))}`,
 		}
 		return adapter as DataAdapter
 	}

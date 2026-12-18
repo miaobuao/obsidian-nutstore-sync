@@ -95,3 +95,16 @@ it('extracts the 1.6.2 SSO response from synced settings', () => {
 		settings: {},
 	})
 })
+
+it.each(['loose', 'strict'])(
+	'removes legacy sync mode %s without touching other preferences',
+	(syncMode) => {
+		const otherSettings = { remoteDir: '同步目录 📘', confirmBeforeSync: false }
+		expect(migrateSyncedSettings({ syncMode, ...otherSettings })).toEqual({
+			changed: true,
+			legacy: {},
+			settings: otherSettings,
+		})
+		expect(migrateSyncedSettings(otherSettings).changed).toBe(false)
+	},
+)

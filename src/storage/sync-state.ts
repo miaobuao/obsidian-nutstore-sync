@@ -410,6 +410,11 @@ export class SyncLocalState {
 		}
 	}
 
+	async hasBase(key: string) {
+		if (!isDigest(key)) return false
+		return await this.vault.adapter.exists(this.basePath(key))
+	}
+
 	async getBase(key: string) {
 		if (!isDigest(key)) return null
 		const path = this.basePath(key)
@@ -458,9 +463,7 @@ export class SyncLocalState {
 		if (damaged || shouldStop?.()) return 0
 		const retained = new Set<string>()
 		for (const [, record] of records) {
-			if (record.base) retained.add(this.basePath(record.base.key))
-			if (record.conflictBase)
-				retained.add(this.basePath(record.conflictBase.key))
+			if (record.contentHash) retained.add(this.basePath(record.contentHash))
 		}
 		const { files } = await adapter.list(this.baseDirectory)
 		let deleted = 0

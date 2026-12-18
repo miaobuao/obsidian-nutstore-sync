@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
-import { SyncMode } from '~/settings'
+import { contentEtagFromHash } from '~/utils/content-etag'
 import { ConflictStrategy } from '../tasks/conflict-resolve.task'
 import { evaluateRemoteFileChange, getFileChanges } from '../core/file-changes'
 import { hasFolderContentChanged } from '../core/has-folder-content-changed'
@@ -10,9 +11,7 @@ import { twoWayDecider } from './two-way.decider'
 import type { SyncDecisionInput, TaskFactory } from './sync-decision.interface'
 
 // Planning tests isolate the Obsidian runtime; task creation is observed below.
-vi.mock('~/settings', () => ({
-	SyncMode: { LOOSE: 'loose', STRICT: 'strict' },
-}))
+vi.mock('~/settings', () => ({}))
 vi.mock('./base.decider', () => ({ default: class {} }))
 vi.mock('../tasks/task.interface', () => ({ BaseTask: class {} }))
 
@@ -28,6 +27,8 @@ function fixture(
 	} = {},
 ) {
 	const bytes = new TextEncoder().encode(content)
+	const contentHash = createHash('sha256').update(bytes).digest('base64')
+	const verifiedEtag = contentEtagFromHash(contentHash)
 	const local = {
 		path,
 		basename: path,
@@ -45,7 +46,7 @@ function fixture(
 				? options.remoteEtag
 				: options.remoteChanged
 					? 'etag-v2'
-					: 'etag-v1',
+					: verifiedEtag,
 	}
 	const record = {
 		local: { ...local, mtime: 1 },
@@ -53,12 +54,12 @@ function fixture(
 			...local,
 			mtime: 1,
 			...(options.recordedRemoteEtag === undefined
-				? { etag: 'etag-v1' }
+				? { etag: verifiedEtag }
 				: options.recordedRemoteEtag === null
 					? {}
 					: { etag: options.recordedRemoteEtag }),
 		},
-		base: { key: 'baseline' },
+		contentHash,
 	}
 	const taskFactory = {
 		createPullTask: vi.fn<TaskFactory['createPullTask']>(),
@@ -81,20 +82,13 @@ function fixture(
 			skipLargeFiles: { maxSize: '' },
 			mobileAppDownloadFileChunkSize: '',
 			conflictStrategy: ConflictStrategy.NoConflictMerge,
-			syncMode: SyncMode.LOOSE,
 			configDir: '.obsidian',
 		},
 		localStats: [{ stat: local, ignored: false }],
 		remoteStats: [{ stat: remote, ignored: false }],
 		syncRecords: new Map([[path, record]]),
 		remoteBaseDir: '/sync/',
-		getBaseContent: vi.fn(
-			async (): Promise<ArrayBuffer | null> => bytes.buffer,
-		),
-		compareFileContent: vi.fn(async (_path: string, base: ArrayBuffer) =>
-			new Uint8Array(base).every((byte, index) => byte === bytes[index]),
-		),
-		getLocalContentHash: vi.fn(async () => null),
+		getLocalContentHash: vi.fn(async (): Promise<string | null> => contentHash),
 		taskFactory,
 	} satisfies SyncDecisionInput
 	return { input, local, remote, record, taskFactory }
@@ -128,8 +122,6 @@ describe.each([
 	it('ignores remote mtime drift when remote ETag matches baseline', async () => {
 		const { input, taskFactory } = fixture(path, content, {
 			remoteMtime: 9999,
-			remoteEtag: 'etag-v1',
-			recordedRemoteEtag: 'etag-v1',
 		})
 		await twoWayDecider(input)
 		await receiveOnlyDecider(input, { revertLocalChanges: false })
@@ -141,7 +133,6 @@ describe.each([
 		const { input, taskFactory } = fixture(path, content, {
 			remoteMtime: 1,
 			remoteEtag: 'etag-v2',
-			recordedRemoteEtag: 'etag-v1',
 		})
 		await receiveOnlyDecider(input, { revertLocalChanges: false })
 		expect(taskFactory.createPullTask).toHaveBeenCalledWith(
@@ -162,13 +153,15 @@ describe.each([
 	})
 
 	it('uploads real local changes with expectedRemoteEtag and preserves real conflicts', async () => {
-		const { input, taskFactory, remote } = fixture(path, content)
-		input.compareFileContent.mockResolvedValue(false)
+		const { input, taskFactory, remote, record } = fixture(path, content)
+		input.getLocalContentHash.mockResolvedValue(
+			createHash('sha256').update('edited').digest('base64'),
+		)
 		await sendOnlyDecider(input, { overrideChanges: false })
 		expect(taskFactory.createPushTask).toHaveBeenCalledWith(
 			expect.objectContaining({
 				localPath: path,
-				expectedRemoteEtag: 'etag-v1',
+				expectedRemoteEtag: record.remote.etag,
 			}),
 		)
 		remote.etag = 'etag-v2'
@@ -178,15 +171,15 @@ describe.each([
 		expect(taskFactory.createPullTask).not.toHaveBeenCalled()
 	})
 
-	it('falls back to metadata when the baseline is unavailable', async () => {
+	it('falls back to metadata when current content cannot be witnessed', async () => {
 		const { input, local, remote, record } = fixture(path, content)
-		input.getBaseContent.mockResolvedValue(null)
+		input.getLocalContentHash.mockResolvedValue(null)
 		expect(await getFileChanges(input, local, remote, record)).toEqual({
 			localChanged: true,
 			remoteStatus: 'unchanged',
 			remoteChanged: false,
 		})
-		expect(input.compareFileContent).not.toHaveBeenCalled()
+		expect(input.getLocalContentHash).toHaveBeenCalledOnce()
 	})
 
 	it('avoids reading content when size differs', async () => {
@@ -197,7 +190,7 @@ describe.each([
 			remoteStatus: 'unchanged',
 			remoteChanged: false,
 		})
-		expect(input.getBaseContent).not.toHaveBeenCalled()
+		expect(input.getLocalContentHash).not.toHaveBeenCalled()
 	})
 
 	it('treats legacy record lacking remote.etag with matching size/mtime as unverified and blocks unsafe overwrite or deletion', async () => {
@@ -210,7 +203,11 @@ describe.each([
 			'unverified',
 		)
 		// Unchanged locally -> no download storm, no backfill
+		f1.local.mtime = f1.record.local.mtime
 		await twoWayDecider(f1.input)
+		expect(f1.taskFactory.createSkippedTask).toHaveBeenCalledWith(
+			expect.objectContaining({ reason: SkipReason.UnverifiedBaseline }),
+		)
 		expect(f1.taskFactory.createPullTask).not.toHaveBeenCalled()
 		expect(f1.taskFactory.createPushTask).not.toHaveBeenCalled()
 		expect(f1.record.remote.isDir).toBe(false)
@@ -224,7 +221,9 @@ describe.each([
 			remoteEtag: 'etag-replaced-same-size-mtime',
 			recordedRemoteEtag: null,
 		})
-		f2.input.compareFileContent.mockResolvedValue(false)
+		f2.input.getLocalContentHash.mockResolvedValue(
+			createHash('sha256').update('edited').digest('base64'),
+		)
 		await twoWayDecider(f2.input)
 		expect(f2.taskFactory.createPushTask).not.toHaveBeenCalled()
 		expect(f2.taskFactory.createConflictResolveTask).toHaveBeenCalledOnce()

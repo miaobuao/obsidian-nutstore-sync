@@ -25,6 +25,8 @@ export interface MoveRemoteTaskOptions extends BaseTaskOptions {
 	 * that no longer matches it is left untouched instead of being relocated.
 	 */
 	expectedRemoteEtag: string
+	/** Verified SHA-256 content digest of the moved file. */
+	expectedContentHash: string
 }
 
 /**
@@ -156,6 +158,7 @@ export default class MoveRemoteTask extends BaseTask {
 						kind: 'synced',
 						local: recordedLocal,
 						remote: { ...remoteStat, path: this.localPath },
+						contentHash: this.options.expectedContentHash,
 						movedFromLocalPath: this.fromLocalPath,
 					},
 				} as const

@@ -14,7 +14,10 @@ import {
 	resolveAndAppendMoveTasks,
 } from '../core/detect-local-moves'
 import { hasFolderContentChanged } from '../core/has-folder-content-changed'
-import { areLooseEqualFiles } from '../core/loose-equality'
+import {
+	hasVerifiedFileBaseline,
+	compareFileForEquality,
+} from '../core/file-equality'
 import {
 	evaluateRemoteFileChange,
 	getFileChanges,
@@ -178,13 +181,55 @@ export async function twoWayDecider(
 		}
 		const remote = remoteStatsMap.get(p)
 		const local = localStatsMap.get(p)
-		const record = syncRecords.get(p)
+		const previous = syncRecords.get(p)
+		const record =
+			previous && hasVerifiedFileBaseline(previous) ? previous : undefined
 		const options = {
 			remotePath: p,
 			localPath: p,
 			remoteBaseDir,
 		}
 		if (local?.isDir || remote?.isDir) {
+			continue
+		}
+		if (local && remote) {
+			if (
+				exceedsMaxFileSize(remote, maxFileSize) ||
+				exceedsMaxFileSize(local, maxFileSize)
+			) {
+				tasks.push(
+					taskFactory.createSkippedTask({
+						...options,
+						reason: SkipReason.FileTooLarge,
+						maxSize: maxFileSize,
+						...(hasKnownFileSize(remote) ? { remoteSize: remote.size } : {}),
+						localSize: local.size,
+					}),
+				)
+				continue
+			}
+			if (hasInvalidChar(local.path)) {
+				tasks.push(taskFactory.createFilenameErrorTask(options))
+				continue
+			}
+		}
+		const comparison =
+			local && remote
+				? await compareFileForEquality(input, options, local, remote, record)
+				: undefined
+		if (comparison?.equalTask) {
+			tasks.push(comparison.equalTask)
+			continue
+		}
+		if (!record && comparison?.localHash === null) {
+			// Inconclusive local streaming is not a real content conflict. In
+			// particular, do not use the whole-file merge path as a hashing fallback.
+			tasks.push(
+				taskFactory.createSkippedTask({
+					...options,
+					reason: SkipReason.UnverifiedBaseline,
+				}),
+			)
 			continue
 		}
 		if (record) {
@@ -195,6 +240,7 @@ export async function twoWayDecider(
 						local,
 						remote,
 						record,
+						comparison?.localHash,
 					)
 					const remoteChanged = remoteStatus === 'changed'
 					if (
@@ -457,16 +503,26 @@ export async function twoWayDecider(
 		} else {
 			if (remote) {
 				if (local) {
-					if (areLooseEqualFiles(settings.syncMode, local, remote)) {
+					// A legacy observation is not a merge base. Leave a quiet,
+					// unchanged-looking pair alone until one side changes or proof appears.
+					const observedRemoteVersion =
+						previous && evaluateRemoteFileChange(remote, previous.remote)
+					if (
+						previous &&
+						!hasFileMetadataChanged(local, previous.local) &&
+						(observedRemoteVersion === 'unchanged' ||
+							(observedRemoteVersion === 'unverified' &&
+								!hasFileMetadataChanged(remote, previous.remote)))
+					) {
 						tasks.push(
-							taskFactory.createNoopTask({
+							taskFactory.createSkippedTask({
 								...options,
-								localStat: local,
-								remoteStat: remote,
+								reason: SkipReason.UnverifiedBaseline,
 							}),
 						)
 						continue
 					}
+
 					logger.debug({
 						reason: 'both local and remote files exist without a record',
 						remotePath: remotePathToAbsolute(remoteBaseDir, p),

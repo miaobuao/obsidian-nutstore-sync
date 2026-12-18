@@ -1,7 +1,8 @@
 import { dirname } from 'path-browserify'
+import { isAbortError } from '~/utils/abort'
 import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
-import { getRecordContentHash, isDigest } from '~/model/sync-record.model'
-import { contentEtagFromHash } from '~/utils/content-etag'
+import { isDigest } from '~/model/sync-record.model'
+import { matchesContentEtag } from '~/utils/content-etag'
 import { evaluateRemoteFileChange } from './file-changes'
 import type {
 	SyncDecisionInput,
@@ -31,10 +32,13 @@ export interface MatchedLocalFileMove {
 	 * recorded ETag, which is what makes the pre-MOVE check meaningful.
 	 */
 	expectedRemoteEtag: string
+	/** Verified SHA-256 content digest of the moved file. */
+	expectedContentHash: string
 }
 
 interface MoveGroup {
 	etag: string
+	hash: string
 	sources: AddedLocalFileCandidate[]
 	destinations: AddedLocalFileCandidate[]
 }
@@ -54,7 +58,7 @@ const MATCH_TIERS: ((file: AddedLocalFileCandidate) => string)[] = [
 ]
 
 /** Only use MOVE when the recorded digest proves both the current remote
- * version and the new local bytes. Loose equal-size matches alone cannot. */
+ * version and the new local bytes. Matching size alone cannot. */
 export async function resolveLocalFileMoves(
 	input: Pick<SyncDecisionInput, 'getLocalContentHash' | 'logger'>,
 	removedCandidates: readonly RemovedRemoteFileCandidate[],
@@ -89,12 +93,13 @@ export async function resolveLocalFileMoves(
 			evaluateRemoteFileChange(remote, record.remote) !== 'unchanged'
 		)
 			continue
-		const hash = getRecordContentHash(record)
-		if (!isDigest(hash) || contentEtagFromHash(hash) !== remote.etag) continue
+		const hash = record.contentHash
+		if (!isDigest(hash) || !matchesContentEtag(remote.etag, hash)) continue
 		const byHash = groups.get(remote.size) ?? new Map<string, MoveGroup>()
 		groups.set(remote.size, byHash)
 		const group = byHash.get(hash) ?? {
 			etag: remote.etag,
+			hash,
 			sources: [],
 			destinations: [],
 		}
@@ -109,9 +114,11 @@ export async function resolveLocalFileMoves(
 			const hash = await input.getLocalContentHash(
 				candidate.path,
 				candidate.local.size,
+				candidate.local.mtime,
 			)
 			if (hash) byHash.get(hash)?.destinations.push(candidate)
 		} catch (error) {
+			if (isAbortError(error)) throw error
 			input.logger.debug({
 				reason: 'failed reading local file for move detection',
 				localPath: candidate.path,
@@ -122,7 +129,7 @@ export async function resolveLocalFileMoves(
 
 	const moves: MatchedLocalFileMove[] = []
 	for (const byHash of groups.values()) {
-		for (const { sources, destinations, etag } of byHash.values()) {
+		for (const { sources, destinations, etag, hash } of byHash.values()) {
 			if (!destinations.length) continue
 			// Sort once. Popping the smallest source avoids a Cartesian product
 			// even when a whole directory contains identical templates.
@@ -150,6 +157,7 @@ export async function resolveLocalFileMoves(
 						toPath,
 						expectedLocal: local,
 						expectedRemoteEtag: etag,
+						expectedContentHash: hash,
 					})
 					input.logger.debug({
 						reason: 'detected local file move',
@@ -194,6 +202,7 @@ export async function resolveAndAppendMoveTasks(
 				remoteBaseDir,
 				expectedLocalStat: move.expectedLocal,
 				expectedRemoteEtag: move.expectedRemoteEtag,
+				expectedContentHash: move.expectedContentHash,
 			}),
 		)
 	}

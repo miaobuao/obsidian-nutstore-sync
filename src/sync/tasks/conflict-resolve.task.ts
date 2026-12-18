@@ -13,10 +13,8 @@ import { writeLocalBinary } from '~/utils/local-vault-io'
 import { statMatchingLocalFile, statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { resolveAutoMerge } from '../core/merge-utils'
-import {
-	parseConflictCopyPath,
-	publishSafeConflictCopy,
-} from '../core/conflict-copy'
+import { isStrongFileEtag } from '../core/file-equality'
+import { publishSafeConflictCopy } from '../core/conflict-copy'
 import { allowsConflictCopy } from '../core/path-classifier'
 import {
 	BaseTask,
@@ -97,34 +95,13 @@ export default class ConflictResolveTask extends BaseTask {
 				throw new Error('Local path is a directory: ' + this.localPath)
 			}
 
-			if (
-				hasKnownFileSize(local) &&
-				hasKnownFileSize(remote) &&
-				local.size === 0 &&
-				remote.size === 0
-			) {
-				if (!remote.etag) {
-					return {
-						success: true,
-						receipt: { kind: 'unverified' },
-					} as const
-				}
-				const digest = await computeTaskDigest(this, new ArrayBuffer(0))
-				return {
-					success: true,
-					receipt: {
-						kind: 'synced',
-						local,
-						remote: { ...remote, path: this.localPath },
-						...digest,
-					},
-				} as const
-			}
-
 			switch (this.options.strategy) {
 				case ConflictStrategy.NoConflictMerge:
 					return await this.execMerge(remote)
 				case ConflictStrategy.LocalPriority:
+					if (!isStrongFileEtag(remote.etag)) {
+						return { success: true, receipt: { kind: 'unverified' } } as const
+					}
 					return await pushLocalFile(this, remote.etag)
 				case ConflictStrategy.ServerPriority:
 					return await this.execServerPriority(remote)
@@ -149,6 +126,9 @@ export default class ConflictResolveTask extends BaseTask {
 			if (remote.isDir) {
 				throw new Error('Remote path is a directory: ' + this.remotePath)
 			}
+			if (!isStrongFileEtag(remote.etag)) {
+				return { success: true, receipt: { kind: 'unverified' } } as const
+			}
 			const downloaded = await downloadRemoteFile({
 				vault: this.vault,
 				webdav: this.webdav,
@@ -165,7 +145,7 @@ export default class ConflictResolveTask extends BaseTask {
 				this.localPath,
 				downloaded.bytes,
 			)
-			if (!downloaded.etag || !localAfter) {
+			if (!isStrongFileEtag(downloaded.etag) || !localAfter) {
 				return {
 					success: true,
 					receipt: { kind: 'unverified' },
@@ -199,6 +179,15 @@ export default class ConflictResolveTask extends BaseTask {
 		resolvedRemote: Extract<StatModel, { isDir: false }>,
 	): Promise<TaskResult> {
 		try {
+			// Some listings omit the tag. Recheck only this conflicted path
+			// using metadata; never download an unpinned body merely to probe it.
+			if (!isStrongFileEtag(resolvedRemote.etag)) {
+				const latest = await statWebDAVItem(this.webdav, this.remotePath)
+				if (latest.isDir || !isStrongFileEtag(latest.etag)) {
+					return { success: true, receipt: { kind: 'unverified' } }
+				}
+				resolvedRemote = latest
+			}
 			let snapshot = await readLocalFileSnapshot(this)
 
 			const fetched = await fetchRemoteFileBytes({
@@ -219,9 +208,14 @@ export default class ConflictResolveTask extends BaseTask {
 				etag: fetched.etag,
 			})
 
+			if (!isStrongFileEtag(pinnedRemote.etag)) {
+				// Without a remote version, do not publish a merge or replace either file.
+				return { success: true, receipt: { kind: 'unverified' } }
+			}
+
 			const { record } = this.options
 			let baseBlob: Blob | null = null
-			const baseKey = record?.base?.key
+			const baseKey = record?.contentHash
 			if (baseKey) {
 				baseBlob = await this.syncRecord.storage.getBase(baseKey)
 			}
@@ -250,12 +244,6 @@ export default class ConflictResolveTask extends BaseTask {
 					)
 
 				if (arrayBufferEquals(localBuffer, remoteBuffer)) {
-					if (!pinnedRemote.etag) {
-						return {
-							success: true,
-							receipt: { kind: 'unverified' },
-						} as const
-					}
 					if (!(await isLocalSnapshotCurrent())) {
 						if (canRetryRemerge) continue
 						return {
@@ -322,19 +310,6 @@ export default class ConflictResolveTask extends BaseTask {
 						this.options.allowsCopyPath,
 						this.syncRecord.storage,
 					)
-					if (
-						mergeResult?.segments &&
-						baseKey &&
-						records.original.contentHash &&
-						records.copy.contentHash &&
-						parseConflictCopyPath(records.copy.local.path)?.originalPath ===
-							this.localPath
-					) {
-						records.copy.conflictBase = {
-							key: baseKey,
-							originalContentHash: records.original.contentHash,
-						}
-					}
 					return {
 						success: true,
 						receipt: { kind: 'conflict-copy', ...records },
@@ -357,7 +332,7 @@ export default class ConflictResolveTask extends BaseTask {
 						this.localPath,
 						remoteBuffer,
 					)
-					if (!pinnedRemote.etag || !localAfter) {
+					if (!localAfter) {
 						return {
 							success: true,
 							receipt: { kind: 'unverified' },

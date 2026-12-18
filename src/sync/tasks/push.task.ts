@@ -1,6 +1,6 @@
 import { computeTaskDigest } from '~/sync/utils/file-digest'
 import { hasKnownFileSize, type StatModel } from '~/model/stat.model'
-import { contentEtagFromHash } from '~/utils/content-etag'
+import { matchesContentEtag } from '~/utils/content-etag'
 import { uploadRemoteFile } from '~/utils/chunked-download'
 import { sha256Base64 } from '~/utils/sha256'
 import { readStableLocalBytes, statVaultItem } from '~/utils/stat-vault-item'
@@ -41,7 +41,7 @@ export async function verifyUpload(
 			return unverified
 		const digest = await computeTaskDigest(task, content)
 		const hash = digest.contentHash ?? (await sha256Base64(content))
-		if (remote.etag !== contentEtagFromHash(hash)) return unverified
+		if (!matchesContentEtag(remote.etag, hash)) return unverified
 		return {
 			success: true,
 			receipt: {

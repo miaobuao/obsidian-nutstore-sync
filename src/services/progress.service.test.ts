@@ -96,6 +96,7 @@ const moveRemote = (from: string, to: string) =>
 		fromLocalPath: from,
 		fromRemotePath: from,
 		expectedRemoteEtag: 'planned-etag',
+		expectedContentHash: `${'A'.repeat(43)}=`,
 	})
 const skipped = (path: string) =>
 	new SkippedTask({
