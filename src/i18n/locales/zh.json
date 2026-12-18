@@ -182,6 +182,7 @@
 					"empty": "服务端暂未返回额度或用量信息。",
 					"updatedAt": "更新于 {{time}}",
 					"availableCredit": "当前可用积分",
+					"recharge": "充值积分",
 					"requestLimit": "请求限额",
 					"monthly": "月度积分",
 					"grant": "赠送积分",

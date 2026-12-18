@@ -339,6 +339,7 @@
 					"empty": "The service did not return quota or usage information.",
 					"updatedAt": "Updated {{time}}",
 					"availableCredit": "Credits available now",
+					"recharge": "Buy credits",
 					"requestLimit": "Request limit",
 					"monthly": "Monthly credits",
 					"grant": "Granted credits",

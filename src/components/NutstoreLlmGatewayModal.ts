@@ -22,6 +22,7 @@ type RefreshState<T> =
 type RefreshStatus = RefreshState<unknown>['status']
 
 const GATEWAY_PANEL_ID = 'nutstore-llm-gateway-panel'
+const GATEWAY_RECHARGE_URL = 'https://ai.jianguoyun.com/'
 
 interface ModelSummary {
 	id: string
@@ -568,6 +569,12 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		)
 		const actions = toolbar.createDiv({
 			cls: ':uno: flex flex-wrap justify-end gap-1.5',
+		})
+		actions.createEl('a', {
+			cls: ':uno: external-link inline-flex items-center self-center whitespace-nowrap',
+			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.recharge'),
+			href: GATEWAY_RECHARGE_URL,
+			attr: { target: '_blank', rel: 'noopener noreferrer' },
 		})
 		const refreshButton = new ButtonComponent(actions)
 			.setButtonText(this.getUsageRefreshButtonText())
