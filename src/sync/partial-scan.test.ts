@@ -24,11 +24,6 @@ import { DEFAULT_NS_DAV_ENDPOINT } from '~/consts'
 import { isLocalStatePath } from '~/storage/local-state'
 import { NutstoreSync, SyncStartMode } from '.'
 
-vi.mock('~/components/FailedTasksModal', () => ({
-	default: class {
-		open() {}
-	},
-}))
 vi.mock('~/components/TaskListConfirmModal', () => ({ default: class {} }))
 vi.mock('~/components/DeleteConfirmModal', () => ({ default: class {} }))
 

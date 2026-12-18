@@ -1,7 +1,6 @@
 import type { ScanIssue } from '~/sync/scope'
 import { throttle } from 'es-toolkit/compat'
 import { Notice } from 'obsidian'
-import FailedTasksModal from '../components/FailedTasksModal'
 import ScanIssuesModal from '../components/ScanIssuesModal'
 import SyncProgressModal from '../components/SyncProgressModal'
 import type { SyncFilterRuleController } from '../components/sync-filter-ignore'
@@ -105,7 +104,6 @@ export class ProgressService extends BaseService {
 		return this.retainedModalRun ?? this.run
 	}
 	private scanIssuesModal: ScanIssuesModal | null = null
-	private failedTasksModal: FailedTasksModal | null = null
 
 	/** `null` until the first run of this session starts. */
 	public run: SyncRunSnapshot | null = null
@@ -248,7 +246,7 @@ export class ProgressService extends BaseService {
 		}
 		if (this.run.status === 'partialScan') this.showScanIssues()
 		else if (!showNotice) return
-		else if (this.run.status === 'failedTasks') this.showFailedTasks()
+		else if (this.run.status === 'failedTasks') this.showProgressModal()
 		else if (conflictCopyCount === 0) new Notice(i18n.t('sync.complete'))
 	}
 
@@ -298,16 +296,6 @@ export class ProgressService extends BaseService {
 			this.createFilterController(),
 		)
 		this.scanIssuesModal.open()
-	}
-
-	private showFailedTasks() {
-		this.failedTasksModal?.close()
-		this.failedTasksModal = new FailedTasksModal(
-			this.plugin.app,
-			this.run?.completed.filter((record) => !record.success) ?? [],
-			this.createFilterController(),
-		)
-		this.failedTasksModal.open()
 	}
 
 	private patch(changes: Partial<SyncRunSnapshot>) {
@@ -362,8 +350,6 @@ export class ProgressService extends BaseService {
 		this.closeProgressModal()
 		this.scanIssuesModal?.close()
 		this.scanIssuesModal = null
-		this.failedTasksModal?.close()
-		this.failedTasksModal = null
 		this.updateModal.cancel()
 	}
 }

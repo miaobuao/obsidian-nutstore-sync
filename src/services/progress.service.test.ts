@@ -19,10 +19,10 @@ import SkippedTask, { SkipReason } from '~/sync/tasks/skipped.task'
 import type { BaseTask, BaseTaskOptions } from '~/sync/tasks/task.interface'
 import { ProgressService } from './progress.service'
 
-const { notice, modals, outcomes, outcomeModal } = vi.hoisted(() => {
-	/** End-of-run detail popups, in the order they were created. */
+const { notice, modals, outcomes, scanIssuesPopup } = vi.hoisted(() => {
+	/** Scan issue popups, in the order they were created. */
 	const outcomes: {
-		kind: 'scanIssues' | 'failedTasks'
+		kind: 'scanIssues'
 		items: readonly unknown[]
 		controller?: {
 			getRules: () => readonly unknown[]
@@ -33,45 +33,42 @@ const { notice, modals, outcomes, outcomeModal } = vi.hoisted(() => {
 		update: (items: readonly unknown[]) => void
 		close: () => void
 	}[] = []
-	const outcomeModal = (kind: 'scanIssues' | 'failedTasks') =>
-		class {
-			kind = kind
-			modalEl = { isConnected: false }
-			open = vi.fn(() => {
-				this.modalEl.isConnected = true
-			})
-			update = vi.fn()
-			close = vi.fn(() => {
-				this.modalEl.isConnected = false
-			})
-			constructor(
-				_app: unknown,
-				public items: readonly unknown[],
-				public controller?: {
-					getRules: () => readonly unknown[]
-					ignoreTargets: (targets: readonly unknown[]) => Promise<unknown[]>
-				},
-			) {
-				outcomes.push(this as never)
-			}
+	const scanIssuesPopup = class {
+		readonly kind = 'scanIssues'
+		modalEl = { isConnected: false }
+		open = vi.fn(() => {
+			this.modalEl.isConnected = true
+		})
+		update = vi.fn()
+		close = vi.fn(() => {
+			this.modalEl.isConnected = false
+		})
+		constructor(
+			_app: unknown,
+			public items: readonly unknown[],
+			public controller?: {
+				getRules: () => readonly unknown[]
+				ignoreTargets: (targets: readonly unknown[]) => Promise<unknown[]>
+			},
+		) {
+			outcomes.push(this as never)
 		}
+	}
 	return {
 		notice: vi.fn(),
 		modals: [] as {
+			open: () => void
 			update: () => void
 			onClose: () => void
 			refreshIgnoreButtons: () => void
 		}[],
 		outcomes,
-		outcomeModal,
+		scanIssuesPopup,
 	}
 })
 
 vi.mock('~/components/ScanIssuesModal', () => ({
-	default: outcomeModal('scanIssues'),
-}))
-vi.mock('~/components/FailedTasksModal', () => ({
-	default: outcomeModal('failedTasks'),
+	default: scanIssuesPopup,
 }))
 
 vi.mock('~/components/SyncProgressModal', () => ({
@@ -456,15 +453,19 @@ describe('progress service end-of-run outcome', () => {
 		expect(outcomes).toHaveLength(2)
 	})
 
-	it('shows the failed tasks of a manual run with their reasons', async () => {
+	it('reopens the progress view once if it was hidden during a manual run that failed', () => {
 		endWith(true, [
 			done(push('笔记🌱/a.md')),
 			done(pull('Notes/章节 📘.md'), false, '无法连接 <offline>'),
 		])
-		expect(outcomes).toHaveLength(1)
-		expect(outcomes[0]).toMatchObject({
-			kind: 'failedTasks',
-			items: [
+		expect(outcomes).toHaveLength(0)
+		expect(modals).toHaveLength(2)
+		expect(modals[1].open).toHaveBeenCalledOnce()
+		expect(service.modalRun).toMatchObject({
+			status: 'failedTasks',
+			failedCount: 1,
+			completed: [
+				{ localPath: '笔记🌱/a.md', success: true },
 				{
 					kind: 'download',
 					localPath: 'Notes/章节 📘.md',
@@ -473,10 +474,6 @@ describe('progress service end-of-run outcome', () => {
 				},
 			],
 		})
-		expect(outcomes[0].controller?.getRules()).toBe(filterRules.rules)
-		const target = { path: 'Notes/章节 📘.md', isDir: false }
-		await outcomes[0].controller?.ignoreTargets([target])
-		expect(addExcludedFilterPaths).toHaveBeenCalledWith([target])
 		expect(notice).not.toHaveBeenCalled()
 	})
 
@@ -484,6 +481,7 @@ describe('progress service end-of-run outcome', () => {
 		endWith(false, [done(push('a 🌿.md'), false, 'x')])
 		endWith(false, [])
 		expect(outcomes).toHaveLength(0)
+		expect(modals).toHaveLength(0)
 		expect(notice).not.toHaveBeenCalled()
 	})
 
@@ -509,6 +507,8 @@ describe('progress service end-of-run outcome', () => {
 			scanIssues: [scanIssue('Notes 笔记🌱')],
 		})
 		expect(outcomes).toHaveLength(0)
+		expect(modals).toHaveLength(1)
+		expect(service.modalRun?.status).toBe('partialScan')
 		expect(notice).not.toHaveBeenCalled()
 	})
 

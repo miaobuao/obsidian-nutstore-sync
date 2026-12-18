@@ -891,17 +891,10 @@
 		"skipForNow": "暂时忽略"
 	},
 	"failedTasks": {
-		"title": "同步失败任务",
-		"instruction": "以下任务在同步时失败：",
-		"taskName": "任务",
-		"localPath": "本地路径",
-		"errorMessage": "失败原因",
-		"action": "操作",
 		"ignore": "忽略",
 		"ignored": "已忽略",
 		"ignoredNotice": "已将 {{path}} 加入过滤规则",
-		"ignoreFailed": "添加到过滤规则失败",
-		"close": "关闭"
+		"ignoreFailed": "添加到过滤规则失败"
 	},
 	"time": {
 		"justNow": "刚刚",

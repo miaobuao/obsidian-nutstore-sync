@@ -50,7 +50,6 @@
 }
 
 :is(
-	.failed-tasks-modal .failed-tasks-actions,
 	.scan-issues-modal .scan-issues-actions,
 	.ns-app-create-actions.setting-item
 ) {
@@ -59,11 +58,7 @@
 	border: 0;
 }
 
-:is(
-		.failed-tasks-modal .failed-tasks-actions,
-		.scan-issues-modal .scan-issues-actions,
-		.ns-app-create-actions
-	)
+:is(.scan-issues-modal .scan-issues-actions, .ns-app-create-actions)
 	.setting-item-info {
 	display: none;
 }
@@ -636,7 +631,7 @@
 	}
 }
 
-/* --- Sync Ignore Button, Failed Tasks & Scan Issues Modals --- */
+/* --- Sync Ignore Button & Scan Issues Modal --- */
 .modal button.ns-sync-ignore-btn {
 	flex: 0 0 auto;
 	height: auto;
@@ -692,77 +687,10 @@
 	}
 }
 
-.failed-tasks-intro,
 .scan-issues-intro {
 	margin: 0 0 var(--size-4-3);
 	color: var(--text-muted);
 	line-height: var(--line-height-normal);
-}
-
-.failed-tasks-intro {
-	white-space: pre-wrap;
-}
-
-.failed-tasks-table-wrap {
-	max-height: 50vh;
-	overflow: auto;
-	border: 1px solid var(--background-modifier-border);
-	border-radius: var(--radius-s);
-}
-
-.failed-tasks-table {
-	width: 100%;
-	border-collapse: collapse;
-	margin: 0;
-	font-size: var(--font-ui-small);
-}
-
-.failed-tasks-table :is(th, td) {
-	padding: var(--size-4-2) var(--size-4-3);
-	border-bottom: 1px solid var(--background-modifier-border);
-	text-align: left;
-	vertical-align: middle;
-}
-
-.failed-tasks-table thead th {
-	position: sticky;
-	top: 0;
-	z-index: 1;
-	background-color: var(--background-secondary);
-	color: var(--text-muted);
-	font-size: var(--font-ui-smaller);
-	font-weight: var(--font-semibold);
-}
-
-.failed-tasks-table tbody tr:last-child td {
-	border-bottom: 0;
-}
-
-.failed-tasks-table tbody tr:hover {
-	background-color: var(--background-modifier-hover);
-}
-
-.failed-tasks-task-col {
-	white-space: nowrap;
-	font-weight: var(--font-medium);
-}
-
-.failed-tasks-path-col,
-.failed-tasks-error-col {
-	overflow-wrap: anywhere;
-}
-
-.failed-tasks-error-col {
-	color: var(--text-muted);
-}
-
-.failed-tasks-table .failed-tasks-action-col {
-	text-align: center;
-	white-space: nowrap;
-}
-
-.failed-tasks-actions .setting-item-control {
-	justify-content: flex-end;
 }
 
 .scan-issues-modal .modal-content,
