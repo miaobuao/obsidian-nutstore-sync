@@ -4,3 +4,28 @@
 @import './provider-stepper.css';
 @import './chatbox.css';
 @import './conflict-resolver.css';
+
+/* The host provides the status item; the plugin owns only its button. */
+.ns-sync-status-button[type='button'],
+.ns-sync-status-button[type='button']:hover {
+	background: transparent;
+	box-shadow: none;
+	color: inherit;
+	height: auto;
+	padding: 0;
+	font: inherit;
+	cursor: pointer;
+}
+
+.ns-sync-status-button[type='button']:hover {
+	text-decoration: underline;
+}
+
+.ns-sync-status-button[hidden] {
+	display: none;
+}
+
+.ns-sync-status-button[type='button']:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}

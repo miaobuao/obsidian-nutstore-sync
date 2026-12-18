@@ -794,6 +794,7 @@
 		"complete": "✅ 同步完成",
 		"completeWithFailed": "❌ 同步完成，但有 {{failedCount}} 个任务失败",
 		"failedWithError": "同步失败，错误信息: {{error}}",
+		"remoteRejected": "坚果云拒绝了本次同步（403）。请登录坚果云查看具体原因。",
 		"incompleteScanAutoRetry": "本次文件扫描未能完整完成，同步已安全停止，未执行任何文件更改。插件将在下次自动同步时重新尝试，你也可以稍后手动同步。",
 		"incompleteScanManualRetry": "本次文件扫描未能完整完成，同步已安全停止，未执行任何文件更改。请稍后手动重试。",
 		"progress": "同步进度: {{percent}}%",

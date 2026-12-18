@@ -11,7 +11,7 @@ import {
 } from '~/events'
 import i18n from '~/i18n'
 import { LocalScanError } from '~/utils/local-scan-error'
-import { describeSyncError } from '~/utils/describe-sync-error'
+import { describeSyncRunError } from '~/utils/describe-sync-error'
 import { getSyncPreparationText } from '~/utils/sync-preparation-text'
 import { BaseService } from './service.interface'
 import NutstorePlugin from '..'
@@ -68,7 +68,7 @@ export default class EventsService extends BaseService {
 				)
 			}),
 
-			onSyncError().subscribe((error) => {
+			onSyncError().subscribe(({ error }) => {
 				this.plugin.sync.status.updateSyncStatus({
 					text: i18n.t('sync.failedStatus'),
 					showNotice: false,
@@ -87,7 +87,7 @@ export default class EventsService extends BaseService {
 				} else {
 					new Notice(
 						i18n.t('sync.failedWithError', {
-							error: describeSyncError(error),
+							error: describeSyncRunError(error),
 						}),
 					)
 				}

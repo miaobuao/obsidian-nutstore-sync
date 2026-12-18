@@ -500,7 +500,12 @@ export async function rendersSyncProgressAndScanIssues(app: App) {
 	progress.run = syncing
 
 	try {
-		progress.showProgressModal()
+		plugin.sync.status.updateSyncStatus({ text: 'Syncing / 同步中 🌱' })
+		const statusButton = document.querySelector<HTMLButtonElement>(
+			'button.ns-sync-status-button',
+		)
+		assert(statusButton, 'Sync status button did not mount')
+		statusButton.click()
 		const modal = document.querySelector('.modal.nutstore-sync-progress-modal')
 		assert(modal instanceof HTMLElement, 'Sync progress modal did not open')
 		assert(
@@ -580,12 +585,59 @@ export async function rendersSyncProgressAndScanIssues(app: App) {
 			!document.querySelector('.modal.nutstore-sync-progress-modal'),
 			'Sync progress modal did not close',
 		)
-		progress.showProgressModal()
+		const failedPath = '失败的同步示例📁.md'
+		progress.run = {
+			...syncing,
+			status: 'failedTasks',
+			endedAt: Date.now(),
+			total: 2,
+			failedCount: 1,
+			completed: [
+				{
+					kind: 'upload',
+					localPath: failedPath,
+					success: false,
+					error: 'Upload rejected',
+				},
+				{ kind: 'upload', localPath: '成功的同步示例🌱.md', success: true },
+			],
+		}
+		plugin.sync.status.setLastSyncTime(Date.now(), 1)
+		statusButton.click()
+		const reopened = document.querySelector<HTMLElement>(
+			'.modal.nutstore-sync-progress-modal',
+		)
 		assert(
-			document.querySelector('.modal.nutstore-sync-progress-modal'),
-			'Reopened sync progress did not mount',
+			reopened?.dataset.state === 'failedTasks' &&
+				reopened
+					.querySelector('.nutstore-sync-progress__file-row')
+					?.textContent?.includes(failedPath),
+			'Clicking a finished sync did not reopen the outcome with failed files first',
+		)
+		progress.closeProgressModal()
+		progress.run = {
+			...syncing,
+			status: 'error',
+			error: new Error('Invalid response: 403 Forbidden'),
+			endedAt: Date.now(),
+		}
+		statusButton.click()
+		const failure = document.querySelector<HTMLElement>(
+			'.modal.nutstore-sync-progress-modal',
+		)
+		const card = failure?.querySelector<HTMLElement>(
+			'.nutstore-sync-progress__card',
+		)
+		assert(
+			failure?.dataset.state === 'error' &&
+				failure.innerText.includes('403') &&
+				card &&
+				window.getComputedStyle(card).display === 'none' &&
+				!failure.querySelector('.nutstore-sync-progress__file-row'),
+			'403 before file tasks must show the current rejection, not a zero-progress card or old rows',
 		)
 	} finally {
+		plugin.sync.status.updateSyncStatus({ text: '' })
 		plugin.settings.language = language
 		await plugin.i18nService.update()
 		progress.closeProgressModal()

@@ -794,6 +794,7 @@
 		"complete": "✅ Sync completed",
 		"completeWithFailed": "❌ Sync completed with {{failedCount}} failed tasks",
 		"failedWithError": "Sync failed with error: {{error}}",
+		"remoteRejected": "Nutstore rejected this sync (403). Sign in to Nutstore to check the reason.",
 		"incompleteScanAutoRetry": "The file scan could not finish completely. Sync stopped safely without changing any files. The plugin will try again at the next scheduled sync, or you can sync manually later.",
 		"incompleteScanManualRetry": "The file scan could not finish completely. Sync stopped safely without changing any files. Please try syncing manually later.",
 		"progress": "Sync progress: {{percent}}%",

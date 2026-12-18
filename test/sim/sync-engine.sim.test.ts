@@ -203,8 +203,8 @@ async function runSync(
 	obsidianRuntime.requestUrlHandler =
 		options?.requestUrlHandler ?? ((req) => world.remote.handleRequestUrl(req))
 	let syncError: Error | undefined
-	const sub = onSyncError().subscribe((err) => {
-		syncError = err
+	const sub = onSyncError().subscribe(({ error }) => {
+		syncError = error
 	})
 	const vault = world.vault.vault
 	const signal = options?.signal

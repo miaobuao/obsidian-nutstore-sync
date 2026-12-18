@@ -6,6 +6,7 @@ import { BaseService } from './service.interface'
 
 export class StatusService extends BaseService {
 	private syncStatusBar?: HTMLElement
+	private syncStatusButton?: HTMLButtonElement
 	private updateInterval?: number
 
 	constructor(private plugin: NutstorePlugin) {
@@ -13,7 +14,16 @@ export class StatusService extends BaseService {
 	}
 
 	override onload(): void {
-		this.syncStatusBar ??= this.plugin.addStatusBarItem()
+		if (this.syncStatusBar) return
+		this.syncStatusBar = this.plugin.addStatusBarItem()
+		this.syncStatusButton = this.syncStatusBar.createEl('button', {
+			cls: 'ns-sync-status-button',
+			attr: { type: 'button', title: i18n.t('sync.showProgressButton') },
+		})
+		this.syncStatusButton.hidden = true
+		this.syncStatusButton.addEventListener('click', () =>
+			this.plugin.sync.progress.showProgressModal(),
+		)
 	}
 
 	public updateSyncStatus(status: {
@@ -21,7 +31,7 @@ export class StatusService extends BaseService {
 		showNotice?: boolean
 	}): void {
 		this.stopTimeUpdates()
-		this.syncStatusBar?.setText(status.text)
+		this.setStatusText(status.text)
 		if (status.showNotice) new Notice(status.text)
 	}
 
@@ -32,7 +42,7 @@ export class StatusService extends BaseService {
 				failedCount > 0
 					? i18n.t('sync.completeWithFailed', { failedCount })
 					: i18n.t('sync.complete')
-			this.syncStatusBar?.setText(
+			this.setStatusText(
 				Date.now() - timestamp < 60_000
 					? text
 					: `${text} (${formatRelativeTime(timestamp)})`,
@@ -40,6 +50,12 @@ export class StatusService extends BaseService {
 		}
 		update()
 		this.updateInterval = window.setInterval(update, 60_000)
+	}
+
+	private setStatusText(text: string): void {
+		if (!this.syncStatusButton) return
+		this.syncStatusButton.setText(text)
+		this.syncStatusButton.hidden = !text
 	}
 
 	private stopTimeUpdates(): void {
@@ -52,5 +68,6 @@ export class StatusService extends BaseService {
 		this.stopTimeUpdates()
 		this.syncStatusBar?.remove()
 		this.syncStatusBar = undefined
+		this.syncStatusButton = undefined
 	}
 }

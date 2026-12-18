@@ -78,6 +78,17 @@ export interface SyncRunSnapshot {
 	error?: Error
 }
 
+const emptyRun = (startedAt = Date.now()) =>
+	({
+		startedAt,
+		total: 0,
+		completed: [],
+		current: null,
+		currentInFlight: false,
+		failedCount: 0,
+		scanIssues: [],
+	}) satisfies Omit<SyncRunSnapshot, 'status' | 'preparation'>
+
 const toRef = (task: BaseTask): SyncTaskRef => ({
 	...describeTask(task),
 	localPath: task.localPath,
@@ -125,15 +136,10 @@ export class ProgressService extends BaseService {
 				}
 				this.records = []
 				this.run = {
+					...emptyRun(),
 					status: 'preparing',
-					startedAt: Date.now(),
 					preparation: { phase: 'checkingRemote' },
-					total: 0,
 					completed: this.records,
-					current: null,
-					currentInFlight: false,
-					failedCount: 0,
-					scanIssues: [],
 				}
 				if (showNotice) this.showProgressModal()
 				else this.updateModal()
@@ -172,8 +178,22 @@ export class ProgressService extends BaseService {
 					if (ended) this.presentOutcome(showNotice)
 				},
 			),
-			onSyncError().subscribe((error) => {
-				this.finish({ status: 'error', error })
+			onSyncError().subscribe(({ error, phase }) => {
+				if (
+					phase === 'beforeRun' &&
+					(!this.run || !isSyncRunActive(this.run.status))
+				) {
+					const now = Date.now()
+					if (this.progressModal) this.retainedModalRun ??= this.run
+					this.run = {
+						...emptyRun(now),
+						status: 'error',
+						preparation: null,
+						endedAt: now,
+						error,
+					}
+					this.updateModal()
+				} else this.finish({ status: 'error', error })
 			}),
 			onSyncCancelled().subscribe(() => {
 				this.finish({ status: 'cancelled' })
@@ -198,8 +218,8 @@ export class ProgressService extends BaseService {
 
 	/**
 	 * Closes the run in progress. Every run opens with a preparing event, so an
-	 * outcome with no active run is a duplicate or a failure before any run began;
-	 * neither replaces the last real run.
+	 * run outcome without an active run is a duplicate; it never replaces the
+	 * latest run. Explicit preflight errors are recorded separately above.
 	 */
 	private finish(
 		outcome: Pick<SyncRunSnapshot, 'status'> & Partial<SyncRunSnapshot>,

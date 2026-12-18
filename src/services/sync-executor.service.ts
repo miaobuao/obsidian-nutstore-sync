@@ -183,7 +183,7 @@ export default class SyncExecutorService extends BaseService {
 				return false
 			}
 			if (scope.signal.aborted || isAbortError(error)) return false
-			emitSyncError(error as Error)
+			emitSyncError(error as Error, 'beforeRun')
 			logger.error('Sync error:', error)
 			return false
 		} finally {

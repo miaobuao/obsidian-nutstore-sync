@@ -36,7 +36,10 @@ it('retires the previous completion clock when another status takes its place', 
 	vi.useFakeTimers()
 	const setText = vi.fn()
 	const service = new StatusService({
-		addStatusBarItem: () => ({ setText, remove: vi.fn() }),
+		addStatusBarItem: () => ({
+			createEl: () => ({ setText, addEventListener: vi.fn() }),
+			remove: vi.fn(),
+		}),
 	} as never)
 	try {
 		service.onload()

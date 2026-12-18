@@ -6,7 +6,7 @@ import {
 	removeClassTokens,
 	toggleClassTokens,
 } from '~/utils/class-tokens'
-import { describeSyncError } from '~/utils/describe-sync-error'
+import { describeSyncRunError } from '~/utils/describe-sync-error'
 import {
 	formatTaskDisplayPath,
 	getSkipReasonText,
@@ -127,6 +127,7 @@ export default class SyncProgressModal extends Modal {
 	private conflictCopySummary!: HTMLDivElement
 	private conflictCopyText!: HTMLSpanElement
 	private conflictCopyButton!: ButtonComponent
+	private progressCard!: HTMLDivElement
 	private progressBar!: HTMLDivElement
 	private progressText!: HTMLDivElement
 	private progressLabel!: HTMLDivElement
@@ -143,6 +144,7 @@ export default class SyncProgressModal extends Modal {
 	/** What `filesList` currently shows, so updates only add what is new. */
 	private renderedRecords?: readonly SyncTaskRecord[]
 	private renderedCount = 0
+	private failuresFirst = false
 	private inFlightRow: HTMLElement | null = null
 	private isOpen = false
 	private ignoreRows: Array<{
@@ -233,6 +235,7 @@ export default class SyncProgressModal extends Modal {
 		this.updateHeader(run, preparationText?.operation)
 		this.updateControls(state)
 		this.modalEl.dataset.state = state
+		this.progressCard.toggle(state !== 'error' || run.total > 0)
 		this.modalEl.dataset.preparationPhase = preparation?.traversal?.phase ?? ''
 		const hasStatusDetails =
 			state === 'preparing'
@@ -297,7 +300,7 @@ export default class SyncProgressModal extends Modal {
 		)
 
 		if (state === 'error' && run.error) {
-			this.statusMessage.setText(describeSyncError(run.error))
+			this.statusMessage.setText(describeSyncRunError(run.error))
 			this.statusMessage.show()
 		} else {
 			this.statusMessage.hide()
@@ -327,8 +330,15 @@ export default class SyncProgressModal extends Modal {
 		completed,
 		current,
 		currentInFlight,
+		status,
+		failedCount,
 	}: SyncRunSnapshot) {
-		if (completed !== this.renderedRecords) {
+		const failuresFirst = !isSyncRunActive(status) && failedCount > 0
+		if (
+			completed !== this.renderedRecords ||
+			failuresFirst !== this.failuresFirst
+		) {
+			this.failuresFirst = failuresFirst
 			this.filesList.empty()
 			this.renderedRecords = completed
 			this.renderedCount = 0
@@ -337,8 +347,15 @@ export default class SyncProgressModal extends Modal {
 		}
 		this.inFlightRow?.remove()
 		this.inFlightRow = null
-		for (; this.renderedCount < completed.length; this.renderedCount++) {
-			const record = completed[this.renderedCount]
+		const records =
+			failuresFirst && this.renderedCount === 0
+				? [
+						...completed.filter((record) => record.success),
+						...completed.filter((record) => !record.success),
+					]
+				: completed
+		for (; this.renderedCount < records.length; this.renderedCount++) {
+			const record = records[this.renderedCount]
 			this.renderTaskRow(record, record.success ? 'success' : 'failed')
 		}
 		if (this.ignoreRows.length > 0) {
@@ -635,9 +652,9 @@ export default class SyncProgressModal extends Modal {
 			},
 		)
 
-		const progressCard = container.createDiv({
+		const progressCard = (this.progressCard = container.createDiv({
 			cls: ':uno: nutstore-sync-progress__card flex flex-col shrink-0 gap-4 mx-6 p-4 rounded-[var(--radius-xl)]',
-		})
+		}))
 		const progressSection = progressCard.createDiv({
 			cls: ':uno: nutstore-sync-progress__primary flex flex-col gap-2.5',
 		})

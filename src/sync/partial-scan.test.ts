@@ -199,9 +199,9 @@ async function fixture(policy: SyncPolicy) {
 			lifecycle.push('end')
 			ends.push(e)
 		}),
-		onSyncError().subscribe((e) => {
+		onSyncError().subscribe(({ error }) => {
 			lifecycle.push('error')
-			errors.push(e)
+			errors.push(error)
 		}),
 		onSyncCancelled().subscribe(() => {
 			lifecycle.push('cancelled')
