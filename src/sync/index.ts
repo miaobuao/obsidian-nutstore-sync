@@ -40,6 +40,7 @@ import {
 import { extractHttpStatus } from '~/utils/nutstore-dav-error'
 import { statVaultItem } from '~/utils/stat-vault-item'
 import { stdRemotePath } from '~/utils/std-remote-path'
+import type { TraverseLocalVaultOptions } from '~/utils/traverse-local-vault'
 import NutstorePlugin from '..'
 import { getPathCollisionKey } from './core/path-collisions'
 import ReceiveOnlySyncDecider, {
@@ -90,6 +91,20 @@ export interface SyncStartResult {
 
 const REMOTE_RATE_LIMIT_COOLDOWN_MS = 60_000
 const MAX_503_RETRIES = 3
+
+const LOCAL_TRAVERSAL_OPTIONS: Record<
+	SyncStartMode,
+	Pick<TraverseLocalVaultOptions, 'concurrency' | 'yieldEvery'>
+> = {
+	[SyncStartMode.AUTO_SYNC]: {
+		concurrency: 4,
+		yieldEvery: 64,
+	},
+	[SyncStartMode.MANUAL_SYNC]: {
+		concurrency: 32,
+		yieldEvery: 256,
+	},
+}
 
 export class NutstoreSync {
 	readonly remoteFs: NutstoreFileSystem
@@ -171,6 +186,10 @@ export class NutstoreSync {
 		this.localFS = new LocalVaultFileSystem({
 			vault: this.options.vault,
 			filterRules,
+			traversal: {
+				...LOCAL_TRAVERSAL_OPTIONS[options.mode],
+				signal: options.signal,
+			},
 		})
 	}
 

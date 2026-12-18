@@ -1,7 +1,10 @@
 import { Vault } from 'obsidian'
 import { SyncScope } from '~/sync/scope'
 import type { EffectiveFilterRules } from '~/utils/config-dir-rules'
-import { traverseLocalVault } from '~/utils/traverse-local-vault'
+import {
+	traverseLocalVault,
+	type TraverseLocalVaultOptions,
+} from '~/utils/traverse-local-vault'
 import AbstractFileSystem from './fs.interface'
 import completeLossDir from './utils/complete-loss-dir'
 
@@ -11,6 +14,7 @@ export class LocalVaultFileSystem implements AbstractFileSystem {
 		private readonly options: {
 			vault: Vault
 			filterRules: EffectiveFilterRules
+			traversal?: TraverseLocalVaultOptions
 		},
 	) {}
 
@@ -23,6 +27,7 @@ export class LocalVaultFileSystem implements AbstractFileSystem {
 			this.options.vault,
 			this.options.vault.getRoot().path,
 			this.scope,
+			this.options.traversal,
 		)
 		const stats = snapshot.entries
 		const includedStats = stats.filter((stat) =>
