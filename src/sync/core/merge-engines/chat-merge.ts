@@ -11,8 +11,10 @@ import type {
 } from '~/migrations/versioned-types'
 import { isSessionFilePayload } from '~/migrations/versioned-types/chat-session'
 import {
+	getMessageTimestamp,
 	getUnsupportedChatMetaSchemaVersion,
 	getUnsupportedChatSessionSchemaVersion,
+	repairSessionTimestamps,
 } from '~/ai/chat/session/session-schema'
 import { isChatMetaPath, isChatSessionPath } from '../path-classifier'
 import type {
@@ -391,13 +393,6 @@ function mergeKeyedSequence<T>(options: {
 function getMessageId(message: PersistedMessage): string | undefined {
 	return isPlainObject(message) && typeof message.id === 'string'
 		? message.id
-		: undefined
-}
-
-function getMessageTimestamp(message: PersistedMessage): number | undefined {
-	const createdAt = message?.metadata?.createdAt
-	return typeof createdAt === 'number' && Number.isFinite(createdAt)
-		? createdAt
 		: undefined
 }
 
@@ -887,6 +882,7 @@ type ParsedSessionResult =
 	| {
 			kind: 'ok'
 			payload: ChatSessionFilePayload
+			repaired: boolean
 	  }
 	| { kind: 'unsupported-version'; version: number }
 	| { kind: 'unsupported-schema' }
@@ -903,12 +899,16 @@ function parseSessionPayload(text: string): ParsedSessionResult {
 		if (!isPlainObject(parsed) || !isPlainObject(parsed.session)) {
 			return { kind: 'invalid' }
 		}
+		const session = repairSessionTimestamps(parsed.session)
+		const repaired = session !== parsed.session
+		parsed.session = session
 		if (!isSessionFilePayload(parsed)) {
 			return { kind: 'unsupported-schema' }
 		}
 		return {
 			kind: 'ok',
 			payload: parsed,
+			repaired,
 		}
 	} catch {
 		return { kind: 'invalid' }
@@ -953,25 +953,27 @@ function mergeChatSession({
 		}
 	}
 
-	const localPayload =
-		localResult.kind === 'ok' ? localResult.payload : undefined
-	const remotePayload =
-		remoteResult.kind === 'ok' ? remoteResult.payload : undefined
-
-	if (!localPayload && !remotePayload) {
+	if (localResult.kind !== 'ok' || remoteResult.kind !== 'ok') {
+		const valid = localResult.kind === 'ok' ? localResult : remoteResult
+		if (valid.kind === 'ok') {
+			const original =
+				valid === localResult ? localContentText : remoteContentText
+			return {
+				success: true,
+				mergedText: valid.repaired
+					? stringifyJsonWithIndent(valid.payload, detectJsonIndent(original))
+					: original,
+			}
+		}
 		return {
 			success: false,
 			conflictReason: 'invalid-syntax',
 			error: 'Invalid chat session JSON on both local and remote',
 		}
 	}
-	if (!localPayload) {
-		return { success: true, mergedText: remoteContentText }
-	}
-	if (!remotePayload) {
-		return { success: true, mergedText: localContentText }
-	}
 
+	const localPayload = localResult.payload
+	const remotePayload = remoteResult.payload
 	const baseResult =
 		hasBase && baseContentText
 			? parseSessionPayload(baseContentText)

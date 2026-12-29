@@ -37,6 +37,7 @@ import createId from '~/utils/create-id'
 
 import {
 	getUnsupportedChatSessionSchemaVersion,
+	repairSessionTimestamps,
 	UnsupportedChatSchemaVersionError,
 } from '~/ai/chat/session/session-schema'
 
@@ -53,6 +54,13 @@ type ChatFragment = Omit<StoredFragment, 'messages'> & {
 }
 export type FragmentSession = Omit<StoredFragmentSession, 'fragments'> & {
 	fragments: ChatFragment[]
+}
+
+function lastFragmentMessageTime(fragments: ChatFragment[]) {
+	for (let i = fragments.length - 1; i >= 0; i--) {
+		const { messages } = fragments[i]
+		if (messages.length) return messages[messages.length - 1].createdAt
+	}
 }
 
 export function normalizeFragmentSession(
@@ -72,7 +80,10 @@ export function normalizeFragmentSession(
 	return {
 		id: session.id,
 		createdAt: session.createdAt,
-		updatedAt: session.updatedAt || session.createdAt,
+		updatedAt:
+			session.updatedAt ||
+			lastFragmentMessageTime(fragments) ||
+			session.createdAt,
 		model: session.model ? { ...session.model } : undefined,
 		systemPrompt: session.systemPrompt,
 		disabledMcpServers: session.disabledMcpServers,
@@ -380,16 +391,20 @@ function migrateAgentCheckpoints(agent: ChatAgentState): {
 	return { agent: changed ? { ...agent, timeline, subagents } : agent, changed }
 }
 
-export function migrateChatSession(value: unknown): {
+export function migrateChatSession(
+	stored: unknown,
+	fallbackUpdatedAt = Date.now(),
+): {
 	session: ChatSession
 	changed: boolean
 } {
 	// This is a direct 1.6.2-to-current conversion. Checkpoint cleanup is part
 	// of the current V2 session shape, not a separately persisted schema.
-	const futureVersion = getUnsupportedChatSessionSchemaVersion(value)
+	const futureVersion = getUnsupportedChatSessionSchemaVersion(stored)
 	if (futureVersion !== undefined) {
 		throw new UnsupportedChatSchemaVersionError(futureVersion, 'session')
 	}
+	const value = repairSessionTimestamps(stored, fallbackUpdatedAt)
 	const current = isV2Session(value)
 	if (
 		!current &&
@@ -420,7 +435,7 @@ export function migrateChatSession(value: unknown): {
 					subagents: { ...value.subagents, master: operations.agent },
 				}
 			: value,
-		changed,
+		changed: changed || value !== stored,
 	}
 }
 

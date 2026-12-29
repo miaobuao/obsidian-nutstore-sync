@@ -492,6 +492,48 @@ describe('chat session persistence', () => {
 		)
 	})
 
+	it('prefers the session creation time over the master when there are no dated messages', () => {
+		const subagents = { master: createEmptyMasterAgent(10) }
+		const stored = { schemaVersion: 2, id: 'no-messages', subagents }
+		expect(
+			migrateChatSession({ ...stored, createdAt: 20 }, 50).session,
+		).toMatchObject({
+			createdAt: 20,
+			updatedAt: 20,
+		})
+		const recovered = migrateChatSession(stored, 50)
+		expect(recovered.changed).toBe(true)
+		expect(recovered.session).toMatchObject({ createdAt: 10, updatedAt: 10 })
+		expect(migrateChatSession(recovered.session, 60).changed).toBe(false)
+	})
+
+	it('recovers the last message time across empty trailing fragments', () => {
+		const { session } = migrateChatSession(
+			{
+				id: 'fragments',
+				createdAt: 10,
+				activeFragmentId: 'empty',
+				fragments: [
+					{
+						id: 'first',
+						createdAt: 10,
+						updatedAt: 20,
+						messages: [
+							{
+								id: 'msg',
+								createdAt: 20,
+								message: { role: 'user', content: 'Hello' },
+							},
+						],
+					},
+					{ id: 'empty', createdAt: 30, updatedAt: 30, messages: [] },
+				],
+			},
+			50,
+		)
+		expect(session.updatedAt).toBe(20)
+	})
+
 	it('migrates unversioned fragments and is idempotent', () => {
 		const v162: FragmentSession & {
 			permissions: { allow: Array<{ operation: string; path: string }> }

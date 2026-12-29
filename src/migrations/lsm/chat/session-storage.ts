@@ -76,6 +76,9 @@ export function decodeStoredChatSession(stored: unknown): unknown {
 	return decodeSessionValues(stored, decodeStoredValue)
 }
 
-export function migrateStoredChatSession(stored: unknown) {
-	return migrateChatSession(decodeStoredChatSession(stored))
+export function migrateStoredChatSession(
+	stored: unknown,
+	fallbackUpdatedAt?: number,
+) {
+	return migrateChatSession(decodeStoredChatSession(stored), fallbackUpdatedAt)
 }

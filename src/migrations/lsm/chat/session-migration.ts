@@ -34,10 +34,11 @@ export interface SessionContext {
 function decodeSourceSession(
 	key: string,
 	stored: unknown,
+	fallbackUpdatedAt?: number,
 ): ChatSession | undefined {
 	if (!stored || typeof stored !== 'object') return
 	try {
-		return migrateStoredChatSession(stored).session
+		return migrateStoredChatSession(stored, fallbackUpdatedAt).session
 	} catch (error) {
 		if (error instanceof UnsupportedChatSchemaVersionError) throw error
 		logger.warn(`Skipping invalid source chat session ${key}`, error)
@@ -53,9 +54,13 @@ async function detect(ctx: SessionContext) {
 		throw new UnsupportedChatSchemaVersionError(version, 'session')
 	if (await v1Files(backend).hasSessionFile(key)) return 1
 	if (await backend.hasSessionFile(key)) {
-		const copy = await backend.readSessionFile(key)
+		const copy = await backend.readSessionFile(key, { repair: false })
 		if (ctx.stored != null) {
-			const original = decodeSourceSession(key, ctx.stored)
+			const original = decodeSourceSession(
+				key,
+				ctx.stored,
+				copy.session.updatedAt,
+			)
 			if (
 				!original ||
 				!matchesSnapshot(copy, await encodeChatSessionForStorage(original))
@@ -83,7 +88,8 @@ async function writeVerified(
 	if (payload.session.id !== key) throw new Error('Chatbox session ID mismatch')
 	const created = !(await files.hasSessionFile(key))
 	if (created) await files.writeSessionFile(key, payload)
-	const copy = await files.readSessionFile(key)
+	// Only a complete on-disk copy can authorize removal of the source.
+	const copy = await files.readSessionFile(key, { repair: false })
 	if (copy.title !== payload.title || !matchesSnapshot(copy, payload.session))
 		throw new Error(`Chatbox session differs from migration source: ${key}`)
 	return created
@@ -105,7 +111,18 @@ async function upgradeToV2(ctx: SessionContext) {
 	const { backend, key } = ctx
 	const files = v1Files(backend)
 	const original = await files.readSessionEnvelope(key)
-	const { session } = migrateStoredChatSession(original.session)
+	// An interrupted cleanup may already have persisted the repair time.
+	const fallbackUpdatedAt =
+		(!('updatedAt' in original.session) ||
+			original.session.updatedAt == null) &&
+		(await backend.hasSessionFile(key))
+			? (await backend.readSessionFile(key, { repair: false })).session
+					.updatedAt
+			: undefined
+	const { session } = migrateStoredChatSession(
+		original.session,
+		fallbackUpdatedAt,
+	)
 	const savedTitle = original.title || ctx.title
 	const derivedTitle = savedTitle ? undefined : deriveTitle(session)
 	ctx.written = await writeVerified(backend, key, {

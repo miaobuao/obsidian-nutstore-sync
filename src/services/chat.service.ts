@@ -58,10 +58,7 @@ import { Selection } from '~/ai/chat/runtime/selection'
 import { SessionProcessor } from '~/ai/chat/runtime/session-processor'
 import { TaskManager } from '~/ai/chat/runtime/task-manager'
 import { ToolExecutor } from '~/ai/chat/runtime/tool-executor'
-import {
-	SessionsFileBackend,
-	getChatSessionId,
-} from '~/ai/chat/session/session-files'
+import { SessionsFileBackend } from '~/ai/chat/session/session-files'
 import { SessionStore } from '~/ai/chat/session/session-store'
 import type { ChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
 import { resolveProviderSetupState } from '~/ai/chat/ui/provider-setup'
@@ -84,7 +81,6 @@ import { openProviderSetupModelEditor } from '~/components/ModelEditorModal'
 import i18n from '~/i18n'
 import createId from '~/utils/create-id'
 import logger from '~/utils/logger'
-import { onLocalPathChanged } from '~/utils/local-vault-io'
 import type NutstorePlugin from '..'
 import { BaseService } from './service.interface'
 
@@ -170,16 +166,9 @@ export default class ChatService extends BaseService {
 			},
 		)
 		scope.register(
-			onLocalPathChanged((path) => {
-				const id = getChatSessionId(path)
-				if (
-					!id ||
-					this.state.loadedSessions.has(id) ||
-					this.state.deletedSessionIds.has(id)
-				)
-					return
+			this.store.watchSessionFiles((metadataChanged) => {
 				this.sessionHistoryDirty = true
-				if (this.store.invalidateHistoryItem(id)) this.notify()
+				if (metadataChanged) this.notify()
 			}),
 		)
 		const memory = plugin.ai.memory.repository
@@ -813,7 +802,7 @@ export default class ChatService extends BaseService {
 		this.scope.check()
 		this.state.loadedSessions.set(session.id, session)
 		this.state.activeSessionId = session.id
-		this.store.upsertSessionIndexItem(session, i18n.t('chatbox.newChat'), true)
+		this.store.upsertSessionIndexItem(session, i18n.t('chatbox.newChat'))
 		this.runtimeStates.get(session.id)
 		this.notify()
 		void this.store.persistSession(session).catch((error) => {

@@ -195,6 +195,82 @@ describe('merge router & pure path matchers', () => {
 describe('chat session merge engine', () => {
 	const sessionPath = '.agents/nutstore-sync/sessions/session-1.json'
 
+	it.each(['local', 'remote'])(
+		'recovers a missing %s time before resolving conflicting titles',
+		(side) => {
+			const older = makeSessionPayload(
+				{
+					subagents: {
+						master: makeAgent('master', {
+							timeline: [makeMessage('u1', 'user', 'Earlier', 150)],
+						}),
+					},
+				},
+				'Older title',
+			)
+			const incomplete = compact({
+				...older,
+				session: { ...older.session, updatedAt: undefined },
+			})
+			const newer = compact(
+				makeSessionPayload({ updatedAt: 200 }, 'Newer title'),
+			)
+			const result = resolveAutoMerge({
+				filePath: sessionPath,
+				hasBase: true,
+				baseContentText: compact(makeSessionPayload({}, 'Original')),
+				localContentText: side === 'local' ? incomplete : newer,
+				remoteContentText: side === 'remote' ? incomplete : newer,
+			})
+			expect(result.success).toBe(true)
+			expect(JSON.parse(result.mergedText!)).toMatchObject({
+				title: 'Newer title',
+				session: {
+					updatedAt: 200,
+					subagents: { master: { timeline: [{ id: 'u1' }] } },
+				},
+			})
+		},
+	)
+
+	it('keeps the recovered timestamp when only one side is readable', () => {
+		const { session } = makeSessionPayload()
+		const result = resolveAutoMerge({
+			filePath: sessionPath,
+			hasBase: false,
+			baseContentText: '',
+			localContentText: '{',
+			remoteContentText: compact({
+				session: { ...session, createdAt: 101, updatedAt: undefined },
+			}),
+		})
+		expect(result.success).toBe(true)
+		expect(JSON.parse(result.mergedText!).session.updatedAt).toBe(101)
+	})
+
+	it('does not assign the current time to an undated side of a conflict', () => {
+		const { session } = makeSessionPayload()
+		const master = { ...session.subagents.master, createdAt: undefined }
+		const result = resolveAutoMerge({
+			filePath: sessionPath,
+			hasBase: false,
+			baseContentText: '',
+			localContentText: compact({
+				session: {
+					...session,
+					createdAt: undefined,
+					updatedAt: undefined,
+					subagents: { master },
+				},
+			}),
+			remoteContentText: compact(makeSessionPayload({ updatedAt: 200 })),
+		})
+		expect(result).toMatchObject({
+			success: false,
+			conflictReason: 'unsupported-schema',
+		})
+	})
+
 	it('merges compact single-line JSON under Diff3 without conflict markers', () => {
 		const m1 = makeMessage('u1', 'user', 'Hello', 100)
 		const m2 = makeMessage('a1', 'assistant', 'Hi!', 110)

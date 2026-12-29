@@ -1,7 +1,7 @@
 import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 import { getMasterAgent, getSessionSubagents } from '~/ai/chat/domain'
 import type { SessionRuntimeState } from '~/ai/chat/runtime/chat-state'
-import { isSessionExecutionPending } from '~/ai/chat/runtime/runtime-state'
+import { isSessionBusy } from '~/ai/chat/runtime/runtime-state'
 import { projectTimelineMessageGroups } from '~/ai/chat/ui/display-blocks'
 import type { ChatAgentView, ChatTimelineMessageItem } from '~/ai/chat/ui/types'
 
@@ -256,17 +256,6 @@ export function collectOtherBusySessionIds(
 ) {
 	return Array.from(loadedSessions.values())
 		.filter((session) => session.id !== activeSessionId)
-		.filter((session) => {
-			const runtime = getRuntime(session.id)
-			return (
-				isSessionExecutionPending(runtime) ||
-				getSessionSubagents(session).some(
-					(agent) =>
-						agent.status === 'running' ||
-						agent.status === 'queued' ||
-						agent.status === 'waiting',
-				)
-			)
-		})
+		.filter((session) => isSessionBusy(session, getRuntime(session.id)))
 		.map((session) => session.id)
 }

@@ -70,7 +70,7 @@ export function SessionHistoryItem(props: {
 					</div>
 					<div class=":uno: mt-2 flex items-center gap-1 text-xs text-[var(--text-muted)]">
 						<Show when={props.metadata}>
-							{(metadata) => formatTime(metadata().createdAt)}
+							{(metadata) => formatTime(metadata().updatedAt)}
 						</Show>
 						<Show when={props.metadata?.appId}>
 							<span title={t('apps.workspace')}> · App</span>

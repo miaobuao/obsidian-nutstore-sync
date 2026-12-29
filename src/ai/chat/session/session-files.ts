@@ -1,15 +1,24 @@
-import { isPersistedChatSession } from '~/migrations/versioned-types/chat-session'
+import {
+	isPersistedChatSession,
+	isSessionFilePayload,
+} from '~/migrations/versioned-types/chat-session'
 import { normalizePath, type App } from 'obsidian'
 import { sha256 } from 'ohash'
 import { dirname } from 'path-browserify'
+import { isAbortError } from '~/utils/abort'
 import { runAsyncPool } from '~/utils/async-pool'
+import logger from '~/utils/logger'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
 import {
 	UnsupportedChatSchemaVersionError,
 	getUnsupportedChatSessionSchemaVersion,
+	repairSessionTimestamps,
 } from '~/ai/chat/session/session-schema'
 import type { ChatSessionFilePayload } from '~/migrations/versioned-types'
+import { invalidateSessionTime, rememberSessionWrite } from './session-times'
 import {
+	emitLocalPathChanged,
+	onLocalPathChanged,
 	readLocalText,
 	removeLocalPath,
 	writeLocalTextAtomic,
@@ -31,8 +40,11 @@ export function getChatSessionId(path: string) {
 }
 
 export class SessionFileCorruptError extends Error {
-	constructor(public readonly filePath: string) {
-		super(`Corrupted chat session file: ${filePath}`)
+	constructor(
+		public readonly filePath: string,
+		options?: { cause: unknown },
+	) {
+		super(`Corrupted chat session file: ${filePath}`, options)
 		this.name = 'SessionFileCorruptError'
 	}
 }
@@ -52,7 +64,7 @@ function sessionPath(id: string, directory: string) {
 	return normalizePath(`${directory}/${id}.json`)
 }
 
-function parseChatFile(content: string): unknown {
+function parseChatFile(content: string) {
 	let parsed: unknown
 	try {
 		parsed = JSON.parse(content)
@@ -62,14 +74,42 @@ function parseChatFile(content: string): unknown {
 	const futureVersion = getUnsupportedChatSessionSchemaVersion(parsed)
 	if (futureVersion !== undefined)
 		throw new UnsupportedChatSchemaVersionError(futureVersion, 'session')
-	return parsed
+	if (
+		!parsed ||
+		typeof parsed !== 'object' ||
+		!('session' in parsed) ||
+		!parsed.session ||
+		typeof parsed.session !== 'object'
+	)
+		return
+	return {
+		content,
+		record: parsed,
+		session: parsed.session,
+		title:
+			'title' in parsed && typeof parsed.title === 'string'
+				? parsed.title
+				: undefined,
+	}
 }
 
+type SessionEnvelope = NonNullable<ReturnType<typeof parseChatFile>>
+
 export class SessionsFileBackend {
+	private readonly source = Symbol()
+
 	constructor(
-		readonly app: Pick<App, 'vault' | 'fileManager'>,
+		readonly app: Pick<App, 'vault' | 'fileManager' | 'secretStorage'>,
 		private readonly flatDirectory?: string,
 	) {}
+
+	onExternalChange(listener: (id: string) => void) {
+		return onLocalPathChanged((path, source) => {
+			if (source === this.source) return
+			const id = getChatSessionId(path)
+			if (id) listener(id)
+		})
+	}
 
 	private pathFor(id: string) {
 		return this.flatDirectory
@@ -85,7 +125,17 @@ export class SessionsFileBackend {
 		return this.vault.adapter
 	}
 
-	private async prepareWrite(filePath: string) {
+	async statSessionFile(id: string) {
+		try {
+			const stat = await this.adapter.stat(this.pathFor(id))
+			if (stat?.type === 'file') return { mtime: stat.mtime, size: stat.size }
+		} catch (error) {
+			if (isAbortError(error)) throw error
+			// Stat is optional. The session remains readable without a cache entry.
+		}
+	}
+
+	private async prepareWrite(filePath: string, id: string) {
 		let existing: string
 		try {
 			existing = await readLocalText(this.vault, filePath)
@@ -94,29 +144,119 @@ export class SessionsFileBackend {
 			await mkdirsVault(this.vault, dirname(filePath))
 			return
 		}
-		parseChatFile(existing)
+		const file = parseChatFile(existing)
+		if (file && 'id' in file.session && file.session.id === id)
+			return file.record
 	}
 
 	async writeSessionFile(id: string, payload: ChatSessionFilePayload) {
 		if (payload.session.id !== id) throw new Error('Session ID mismatch')
 		const filePath = this.pathFor(id)
-		await this.prepareWrite(filePath)
+		const existing = await this.prepareWrite(filePath, id)
+		const record = { ...existing, ...payload, title: payload.title }
 		await writeLocalTextAtomic(
 			this.vault,
 			filePath,
-			`${JSON.stringify(payload)}\n`,
+			`${JSON.stringify(record)}\n`,
+			this.source,
 		)
+		if (!this.flatDirectory) await rememberSessionWrite(this, payload.session)
 	}
 
 	async hasSessionFile(id: string) {
 		return this.adapter.exists(this.pathFor(id))
 	}
 
-	async readSessionFile(id: string): Promise<ChatSessionFilePayload> {
-		const payload = await this.readSessionEnvelope(id)
+	async readSessionFile(
+		id: string,
+		options?: { repair?: boolean },
+	): Promise<ChatSessionFilePayload> {
+		const { session, title } = await this.readSessionSnapshot(id, options)
+		return { session, title }
+	}
+
+	async readSessionSnapshot(id: string, { repair = true } = {}) {
+		const payload = repair
+			? await this.readCurrentSession(id)
+			: await this.readSessionEnvelope(id)
 		if (!isPersistedChatSession(payload.session) || payload.session.id !== id)
 			throw new SessionFileCorruptError(this.pathFor(id))
-		return { session: payload.session, title: payload.title }
+		return { ...payload, session: payload.session }
+	}
+
+	async readSessionMetadata(id: string) {
+		const { title, session } = await this.readCurrentSession(id)
+		if (
+			!('id' in session) ||
+			session.id !== id ||
+			!('createdAt' in session) ||
+			typeof session.createdAt !== 'number' ||
+			!Number.isFinite(session.createdAt) ||
+			!('updatedAt' in session) ||
+			typeof session.updatedAt !== 'number' ||
+			!Number.isFinite(session.updatedAt)
+		)
+			throw new SessionFileCorruptError(this.pathFor(id))
+		return {
+			id,
+			title,
+			createdAt: session.createdAt,
+			updatedAt: session.updatedAt,
+			appId:
+				'appId' in session && typeof session.appId === 'string'
+					? session.appId
+					: undefined,
+		}
+	}
+
+	private async readCurrentSession(id: string) {
+		const envelope = await this.readSessionEnvelope(id)
+		if (this.flatDirectory) return envelope
+		const session = repairSessionTimestamps(envelope.session, Date.now())
+		if (session === envelope.session) return envelope
+
+		const repaired = await this.saveRepair(id, envelope, session)
+		return repaired.file
+	}
+
+	// A repair is valid only for the exact file that was read. Preserve the
+	// envelope, including its original title and any unrecognized fields.
+	async saveRepair(id: string, envelope: SessionEnvelope, session: unknown) {
+		const payload = { ...envelope.record, session }
+		const path = this.pathFor(id)
+		if (!isSessionFilePayload(payload) || payload.session.id !== id)
+			throw new SessionFileCorruptError(path)
+		let content: string
+		try {
+			content = await this.adapter.process(path, (current) => {
+				if (current !== envelope.content)
+					throw new Error('Chat session changed during repair')
+				return `${JSON.stringify(payload)}\n`
+			})
+		} catch (error) {
+			if (isAbortError(error)) throw error
+			// Only use the in-memory repair if the file still exists and matches.
+			// A sync edit or deletion takes precedence over a failed repair.
+			invalidateSessionTime(this, id)
+			const latest = await this.readSessionEnvelope(id)
+			if (latest.content !== envelope.content)
+				return { changedOnDisk: true, file: latest } as const
+			logger.warn(`Could not save repaired chat session ${id}`, error)
+			content = envelope.content
+		}
+		if (content !== envelope.content) {
+			emitLocalPathChanged(path, this.source)
+			await rememberSessionWrite(this, payload.session)
+		}
+		return {
+			changedOnDisk: false,
+			file: {
+				content,
+				record: payload,
+				session: payload.session,
+				title: payload.title,
+			},
+		} as const
 	}
 
 	async readSessionText(id: string) {
@@ -134,29 +274,14 @@ export class SessionsFileBackend {
 
 	// The migration reader also accepts fragment sessions without schemaVersion.
 	async readSessionEnvelope(id: string) {
-		const content = await this.readSessionText(id)
-		const record = parseChatFile(content)
-		if (
-			!record ||
-			typeof record !== 'object' ||
-			!('session' in record) ||
-			!record.session ||
-			typeof record.session !== 'object'
-		) {
-			throw new SessionFileCorruptError(this.pathFor(id))
-		}
-		return {
-			content,
-			session: record.session,
-			title:
-				'title' in record && typeof record.title === 'string'
-					? record.title
-					: undefined,
-		}
+		const file = parseChatFile(await this.readSessionText(id))
+		if (!file) throw new SessionFileCorruptError(this.pathFor(id))
+		return file
 	}
 
 	async deleteSessionFile(id: string) {
 		await removeLocalPath(this.app, this.pathFor(id))
+		if (!this.flatDirectory) invalidateSessionTime(this, id)
 	}
 
 	async listSessionIds(signal?: AbortSignal): Promise<string[]> {
