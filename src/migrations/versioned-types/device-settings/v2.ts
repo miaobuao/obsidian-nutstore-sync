@@ -2,6 +2,14 @@ import * as z from 'zod/mini'
 import { settingsSchema } from '../settings/v3'
 import { moduleStateSchema, syncPolicySchema } from './v0'
 const credentials = z.object({ account: z.string(), password: z.string() })
+const lanShareSettingsSchema = z.object({
+	enabled: z.boolean(),
+	port: z.number(),
+	rootPath: z.string(),
+	mountName: z.string(),
+	username: z.string(),
+	password: z.string(),
+})
 export const webDavCredentialsSchema = z.object({
 	username: z.string().check(z.regex(/\S/)),
 	userid: z.string().check(z.regex(/\S/)),
@@ -24,6 +32,7 @@ export const deviceSettingsSchema = z.object({
 	configDirSyncMode: settingsSchema.shape.configDirSyncMode,
 	syncPolicy: syncPolicySchema,
 	modules: z.object({ sync: moduleStateSchema }),
+	lanService: lanShareSettingsSchema,
 	ssoCredentials: z.optional(webDavCredentialsSchema),
 	manualWebDavCredentials: z.optional(credentials),
 })

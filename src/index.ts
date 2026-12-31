@@ -20,6 +20,7 @@ import { AiModule } from './modules/ai-module'
 import { ModuleState } from './modules/lifecycle'
 import { SyncModule } from './modules/sync-module'
 import I18nService from './services/i18n.service'
+import { LanShareService } from './services/lan-share.service'
 import LoggerService from './services/logger.service'
 import MigrationService from './services/migration.service'
 import ProtocolService from './services/protocol.service'
@@ -42,6 +43,7 @@ export default class NutstorePlugin extends Plugin {
 	public readonly protocolService = new ProtocolService(this)
 	public readonly sync = new SyncModule(this)
 	public readonly ai = new AiModule(this)
+	public readonly lanShare = new LanShareService(this)
 	private lifecycle: 'loading' | 'ready' | 'unloaded' = 'unloaded'
 
 	async onload() {
@@ -74,6 +76,7 @@ export default class NutstorePlugin extends Plugin {
 			this.ai.lifecycle.update(
 				this.localSettings.modules.ai === ModuleState.Enabled,
 			),
+			this.lanShare.update(),
 		])
 
 		await this.i18nService.update()
@@ -93,6 +96,7 @@ export default class NutstorePlugin extends Plugin {
 		void Promise.all([
 			this.sync.lifecycle.update(false),
 			this.ai.lifecycle.update(false),
+			this.lanShare.stop(),
 		]).catch((error: unknown) => logger.error('Module shutdown failed', error))
 	}
 

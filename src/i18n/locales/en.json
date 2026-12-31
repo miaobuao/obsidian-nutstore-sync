@@ -257,7 +257,8 @@
 		"tabs": {
 			"sync": "Sync",
 			"ai": "AI",
-			"troubleshooting": "Troubleshoot"
+			"troubleshooting": "Troubleshoot",
+			"experimental": "Experimental"
 		},
 		"ai": {
 			"preferences": "Preferences",
@@ -662,6 +663,57 @@
 			"webviewRuntime": "Runtime",
 			"unknownRuntime": "Unknown"
 		},
+		"experimental": {
+			"lanShare": {
+				"title": "LAN sharing",
+				"desktopOnly": "Available on desktop only.",
+				"enable": {
+					"name": "Enable LAN sharing",
+					"desc": "Starts a WebDAV and NSDav service on your local network for other devices to connect to."
+				},
+				"status": {
+					"name": "Service status"
+				},
+				"statusRunning": "Running",
+				"statusStopped": "Stopped",
+				"statusFailed": "Failed to start: {{error}}",
+				"port": {
+					"name": "Port",
+					"desc": "Changing the port restarts the LAN service."
+				},
+				"detected": {
+					"name": "Detected folders",
+					"desc": "Choose a detected local Nutstore sync folder.",
+					"manual": "Enter manually"
+				},
+				"rootPath": {
+					"name": "Local sync folder",
+					"desc": "The folder synced locally by the Nutstore desktop client.",
+					"placeholder": "Choose or enter a local sync folder"
+				},
+				"mountName": {
+					"name": "Shared folder name",
+					"desc": "The top-level folder exposed under /dav. Defaults to the vault name ({{name}}).",
+					"placeholder": "Defaults to the vault name"
+				},
+				"username": {
+					"name": "Username",
+					"desc": "Used for WebDAV authentication when other devices log in manually."
+				},
+				"password": {
+					"name": "Password",
+					"desc": "Stored in this device's plugin settings."
+				},
+				"baseUrl": {
+					"name": "Base URL",
+					"fallback": "http://<LAN IP>:{{port}}/dav"
+				},
+				"error": {
+					"rootMissing": "Set a valid local Nutstore sync folder first.",
+					"credentialsMissing": "Set a username and password first."
+				}
+			}
+		},
 		"cache": {
 			"title": "Cache management",
 			"clearName": "Clear local cache",
@@ -807,7 +859,7 @@
 		},
 		"start": "⌛️ Starting sync",
 		"complete": "✅ Sync completed",
-		"completeWithFailed": "❌ Sync completed with {{failedCount}} failed tasks",
+		"completeWithFailed": "❌ Failed sync tasks: {{failedCount}}",
 		"failedWithError": "Sync failed with error: {{error}}",
 		"remoteRejected": "Nutstore rejected this sync (403). Sign in to Nutstore to check the reason.",
 		"remoteErrors": {

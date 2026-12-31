@@ -34,6 +34,7 @@ import AutomationSettings from './sync/automation'
 import SyncBackupReminderSettings from './sync/backup-reminder'
 import FilterSettings from './sync/filter'
 import InterfaceSettings from './sync/interface'
+import LanShareSettings from './experimental/lan-share'
 import SynchronizationSettings from './sync/synchronization'
 import TransferSettings from './sync/transfer'
 import { SETTINGS_TABS, SettingsTabKey } from './tabs'
@@ -212,6 +213,14 @@ export const DEFAULT_LOCAL_SETTINGS: NutstoreLocalSettings = {
 	configDirSyncMode: 'none',
 	syncPolicy: SyncPolicy.TwoWay,
 	modules: { sync: ModuleState.Enabled, ai: ModuleState.Enabled },
+	lanService: {
+		enabled: false,
+		port: 27123,
+		rootPath: '',
+		mountName: '',
+		username: 'nutstore',
+		password: '',
+	},
 	ai: {
 		chatboxLocation: ChatboxLocation.Sidebar,
 		sessionAppOpenMode: SessionAppOpenMode.Automatic,
@@ -234,6 +243,7 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	subagentSettings: SubagentSettingsSection
 	skillSettings: SkillsSettingsSection
 	syncBackupReminderSettings: SyncBackupReminderSettings
+	lanShareSettings: LanShareSettings
 	private tabBarEl: HTMLElement
 	private activeTab: SettingsTabKey = 'sync'
 	private readonly tabSections: Record<SettingsTabKey, BaseSettings[]>
@@ -352,6 +362,13 @@ export class NutstoreSettingTab extends PluginSettingTab {
 			this,
 			troubleshootingContainerEl,
 		)
+		const experimentalContainerEl = this.containerEl.createDiv()
+		this.lanShareSettings = new LanShareSettings(
+			this.app,
+			this.plugin,
+			this,
+			experimentalContainerEl,
+		)
 		const syncModuleSettings = new ModuleSettings(
 			app,
 			plugin,
@@ -389,6 +406,7 @@ export class NutstoreSettingTab extends PluginSettingTab {
 				this.pluginRuntimeInfoSettings,
 				this.troubleshootingSettings,
 			],
+			experimental: [this.lanShareSettings],
 		}
 	}
 

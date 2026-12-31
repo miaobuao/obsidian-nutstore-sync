@@ -26,6 +26,22 @@ export function normalizeLocalSettings(
 	const manualWebDavCredentials = schema.manualWebDavCredentials.safeParse(
 		stored?.manualWebDavCredentials,
 	).data
+	const lanServiceParsed = schema.lanService.safeParse(stored?.lanService).data
+	const lanService = {
+		enabled: lanServiceParsed?.enabled ?? d.lanService.enabled,
+		port: lanServiceParsed?.port ?? d.lanService.port,
+		rootPath: lanServiceParsed?.rootPath ?? d.lanService.rootPath,
+		mountName: lanServiceParsed?.mountName ?? d.lanService.mountName,
+		username: lanServiceParsed?.username ?? d.lanService.username,
+		password: lanServiceParsed?.password ?? d.lanService.password,
+	}
+	if (
+		!Number.isInteger(lanService.port) ||
+		lanService.port < 1 ||
+		lanService.port > 65535
+	) {
+		lanService.port = d.lanService.port
+	}
 	return {
 		nutstoreEnterpriseBaseUrl: parse(
 			'nutstoreEnterpriseBaseUrl',
@@ -78,6 +94,7 @@ export function normalizeLocalSettings(
 			d.configDirSyncMode,
 		),
 		syncPolicy: parse('syncPolicy', stored?.syncPolicy, d.syncPolicy),
+		lanService,
 		modules: {
 			sync: normalizeModuleState(modules?.sync),
 			ai: normalizeModuleState(modules?.ai),

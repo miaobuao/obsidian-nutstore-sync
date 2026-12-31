@@ -106,7 +106,8 @@
 		"tabs": {
 			"sync": "同步",
 			"ai": "AI",
-			"troubleshooting": "排障"
+			"troubleshooting": "排障",
+			"experimental": "实验性"
 		},
 		"ai": {
 			"preferences": "偏好设置",
@@ -662,6 +663,57 @@
 			"webviewRuntime": "运行时",
 			"unknownRuntime": "未知"
 		},
+		"experimental": {
+			"lanShare": {
+				"title": "局域网共享",
+				"desktopOnly": "仅在桌面端可用。",
+				"enable": {
+					"name": "启用局域网共享",
+					"desc": "在局域网内启动 WebDAV 和 NSDav 服务，供其他设备连接。"
+				},
+				"status": {
+					"name": "服务状态"
+				},
+				"statusRunning": "运行中",
+				"statusStopped": "已停止",
+				"statusFailed": "启动失败：{{error}}",
+				"port": {
+					"name": "端口",
+					"desc": "修改端口会重启局域网服务。"
+				},
+				"detected": {
+					"name": "自动检测",
+					"desc": "选择检测到的坚果云本地同步目录。",
+					"manual": "手动填写"
+				},
+				"rootPath": {
+					"name": "本地同步目录",
+					"desc": "坚果云客户端同步到本地的目录。",
+					"placeholder": "选择或输入本地同步目录"
+				},
+				"mountName": {
+					"name": "共享目录名",
+					"desc": "暴露在 /dav 下的一级目录名，默认使用当前笔记库名称（{{name}}）。",
+					"placeholder": "默认使用当前笔记库名称"
+				},
+				"username": {
+					"name": "用户名",
+					"desc": "供其他设备手动登录时进行 WebDAV 认证。"
+				},
+				"password": {
+					"name": "密码",
+					"desc": "保存在当前设备的插件设置中。"
+				},
+				"baseUrl": {
+					"name": "Base URL",
+					"fallback": "http://<局域网 IP>:{{port}}/dav"
+				},
+				"error": {
+					"rootMissing": "请先设置有效的坚果云本地同步目录。",
+					"credentialsMissing": "请先设置用户名和密码。"
+				}
+			}
+		},
 		"cache": {
 			"title": "缓存管理",
 			"clearName": "清除本地缓存",
@@ -807,7 +859,7 @@
 		},
 		"start": "⌛️ 开始同步",
 		"complete": "✅ 同步完成",
-		"completeWithFailed": "❌ 同步完成，但有 {{failedCount}} 个任务失败",
+		"completeWithFailed": "❌ 有 {{failedCount}} 个同步任务失败",
 		"failedWithError": "同步失败，错误信息: {{error}}",
 		"remoteRejected": "坚果云拒绝了本次同步（403）。请登录坚果云查看具体原因。",
 		"remoteErrors": {
